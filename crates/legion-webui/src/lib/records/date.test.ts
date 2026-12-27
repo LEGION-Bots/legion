@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  buildMonthGrid,
   dayBreakIndices,
+  dayKeyOf,
   dayRangeUtc,
   fmtDay,
   fmtDuration,
   fmtStamp,
   groupByDay,
+  isDayUnavailable,
   localDayKey,
   localTime,
   SLOW_MS,
@@ -115,39 +116,21 @@ describe("date", () => {
     });
   });
 
-  describe("日历网格", () => {
-    it("2026 年 10 月 1 号是周四 ⇒ 前面补 3 个空格", () => {
-      // 2026-10-01 是周四。周一为第一列 ⇒ 周一/周二/周三 三个空格
-      const cells = buildMonthGrid(2026, 10, new Set(["2026-10-28"]));
-      const leadingNulls = cells.findIndex((c) => c !== null);
-      expect(leadingNulls).toBe(3);
-      expect(cells.filter((c) => c !== null)).toHaveLength(31);
+  describe("日历可选性（Calendar 的 isDateUnavailable 用）", () => {
+    it("有记录的日子可选、没记录的日子不可选", () => {
+      const days = new Set(["2026-10-27", "2026-10-28"]);
+      expect(isDayUnavailable("2026-10-27", days)).toBe(false);
+      expect(isDayUnavailable("2026-10-26", days)).toBe(true);
     });
 
-    it("没有记录的日子 selectable=false", () => {
-      const cells = buildMonthGrid(2026, 10, new Set(["2026-10-27", "2026-10-28"]));
-      const day27 = cells.find((c) => c?.day === 27);
-      const day26 = cells.find((c) => c?.day === 26);
-      expect(day27?.selectable).toBe(true);
-      expect(day26?.selectable).toBe(false);
+    it("⚠️ daysWithRecords === undefined ⇒ 全部可点（不知道 ≠ 没有）", () => {
+      expect(isDayUnavailable("2026-10-26", undefined)).toBe(false);
+      expect(isDayUnavailable("2026-10-26", new Set())).toBe(true);
     });
 
-    it("月份是 1-based —— 10 就是十月", () => {
-      const cells = buildMonthGrid(2026, 10, new Set());
-      // 十月有 31 天；如果当成 0-based（十一月）会是 30 天
-      expect(cells.filter((c) => c !== null)).toHaveLength(31);
-      expect(cells.find((c) => c?.day === 1)?.key).toBe("2026-10-01");
-    });
-
-    it("2 月闰年 / 平年", () => {
-      expect(buildMonthGrid(2024, 2, new Set()).filter((c) => c !== null)).toHaveLength(29);
-      expect(buildMonthGrid(2026, 2, new Set()).filter((c) => c !== null)).toHaveLength(28);
-    });
-
-    it("周日排最后（不是排最前）", () => {
-      // 2026-11-01 是周日 ⇒ 周一为第一列时，它前面要补 6 个空格
-      const cells = buildMonthGrid(2026, 11, new Set());
-      expect(cells.findIndex((c) => c !== null)).toBe(6);
+    it("dayKeyOf 把 {year,month,day} 补零拼成 key", () => {
+      expect(dayKeyOf({ year: 2026, month: 1, day: 3 })).toBe("2026-01-03");
+      expect(dayKeyOf({ year: 2026, month: 10, day: 28 })).toBe("2026-10-28");
     });
   });
 

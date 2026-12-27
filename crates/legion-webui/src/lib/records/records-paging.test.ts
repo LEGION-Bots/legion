@@ -197,6 +197,6 @@ describe("RecordsDialog.svelte —— 聊天翻页接线（防回退）", () => 
   });
 
   it("按钮还在，且只在 chatHasMore 时出现、点的是 loadMoreChat", () => {
-    expect(DIALOG).toMatch(/\{#if chatHasMore\}\s*<button[^>]*onclick=\{loadMoreChat\}/);
+    expect(DIALOG).toMatch(/\{#if chatHasMore\}\s*<Button[^>]*onclick=\{loadMoreChat\}/);
   });
 });

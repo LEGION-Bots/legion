@@ -140,55 +140,29 @@ export function fmtDuration(ms: number | undefined | null): string {
  */
 export const SLOW_MS = 1000;
 
-/** 日历里的一格。`null` 表示补位空格（1 号之前的空白）。 */
-export interface DayCell {
-  /** `"2026-10-28"` */
-  key: string;
-  /** 几号（1-31） */
-  day: number;
-  /** 这天有没有记录（决定能不能点） */
-  selectable: boolean;
+/**
+ * `@internationalized/date` 的日期形状（`year` / `month` / `day`）→ 日期 key `"2026-10-28"`。
+ *
+ * ⚠️ **不是** `DateValue.toString()` 的替身：那是给 `parseDate` 吃的 ISO 串，
+ * 这里的 key 是 `daysWithRecords` 集合里存的那种（`localDayKey` 同形）。
+ */
+export function dayKeyOf(d: { year: number; month: number; day: number }): string {
+  return `${d.year}-${pad(d.month)}-${pad(d.day)}`;
 }
 
 /**
- * 造一个月的日历格子（**周一为第一列**，跟中文习惯一致）。
+ * 「这一天能不能选」—— 给 `Calendar` 的 `isDateUnavailable` 用。
  *
- * 返回值长度不固定（28~37），因为要补首尾空格。
- * 调用方按 7 列铺开放即可。
- *
- * @param year 2026
- * @param month **1-based**（10 = 十月）⚠️ 不是 JS `Date` 的 0-based
- * @param daysWithRecords 有记录的日期 key 集合。
- *
- *   ⚠️ **`undefined` = 还不知道** ⇒ **全部可点**。
- *   不能当成空集合 —— 那会全置灰，等于告诉用户「这些天都没有记录」，
- *   而实际是「我们还没拿到这份数据」。**「不知道」和「没有」是两件事。**
+ * ⚠️ **`daysWithRecords === undefined` ⇒ 全部可点（返回 false）**。
+ * 不能当成空集合 —— 那会全置灰，等于告诉用户「这些天都没有记录」，
+ * 而实际是「我们还没拿到这份数据」。**「不知道」和「没有」是两件事。**
  */
-export function buildMonthGrid(
-  year: number,
-  month: number,
+export function isDayUnavailable(
+  key: string,
   daysWithRecords?: ReadonlySet<string>,
-): (DayCell | null)[] {
-  const first = new Date(year, month - 1, 1);
-  const daysInMonth = new Date(year, month, 0).getDate();
-
-  // JS `getDay()`：周日 = 0。要「周一为第一列」⇒ 周日要排到最后（第 6 位）。
-  const weekday = first.getDay(); // 0..6
-  const lead = (weekday + 6) % 7; // 周一=0, 周二=1, …周日=6
-
-  const cells: (DayCell | null)[] = [];
-  for (let i = 0; i < lead; i++) cells.push(null);
-
-  for (let d = 1; d <= daysInMonth; d++) {
-    const key = `${year}-${pad(month)}-${pad(d)}`;
-    cells.push({
-      key,
-      day: d,
-      // 不知道（undefined）⇒ 全部可点；知道才按集合判断
-      selectable: daysWithRecords === undefined || daysWithRecords.has(key),
-    });
-  }
-  return cells;
+): boolean {
+  if (daysWithRecords === undefined) return false;
+  return !daysWithRecords.has(key);
 }
 
 /** 按日期 key 分组（**保持原顺序** —— 后端已经排好了，别再排一次）。 */

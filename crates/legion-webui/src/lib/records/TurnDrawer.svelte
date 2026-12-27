@@ -31,15 +31,23 @@
    *
    * 底部钉一条提示：这是**记录**，不能在这里继续对话。
    * 不加这条，用户看到完整对话会以为能接着聊。
+   *
+   * ## 壳走 shadcn Sheet（#1807）
+   *
+   * 自绘的 `.tr-scrim` / `.tr-drawer` / `modalTrap` 换成 `Sheet`（焦点陷阱 / Esc /
+   * 遮罩 / 焦点归还都是 bits-ui 自带；Esc 走它自己的层栈，叠在弹窗上时只关抽屉）。
    */
   import { ipc } from "$lib/ipc";
   import type { StoredTurn } from "$lib/ipc/contract";
   import { t } from "$lib/i18n/index.svelte";
   import { turnsToChatMessages } from "$lib/chat/history";
   import ChatMessage from "$lib/components/ChatMessage.svelte";
-  // 键盘契约（Tab 陷阱 / Esc / 焦点归还）—— 与 ToolCallDrawer、工作台浮层共用同一份实现
-  import { modalTrap } from "$lib/ui/modal-trap";
   import { fmtDuration, localTime } from "./date";
+  import * as Sheet from "$lib/components/ui/sheet/index.js";
+  import * as Empty from "$lib/components/ui/empty/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import { Skeleton } from "$lib/components/ui/skeleton/index.js";
+  import LockIcon from "@lucide/svelte/icons/lock";
 
   let { agentId, turnId, peerAvatar = "AI", onClose }: {
     agentId: string;
@@ -47,6 +55,9 @@
     peerAvatar?: string;
     onClose: () => void;
   } = $props();
+
+  /** `Sheet.Root` 恒开：父组件用 `{#if openedTurnId}` 挂载，关 = 卸载。 */
+  let open = $state(true);
 
   let turn = $state<StoredTurn | null>(null);
   let loading = $state(true);
@@ -83,207 +94,73 @@
       ? t().records.thisTurn.replace("{d}", fmtDuration(turn.elapsedMs))
       : "",
   );
-
 </script>
 
-<div class="tr-scrim" onclick={onClose} role="presentation"></div>
+<Sheet.Root bind:open onOpenChange={(v) => !v && onClose()}>
+  <Sheet.Content
+    side="right"
+    class="data-[side=right]:w-[78%] data-[side=right]:sm:max-w-[608px] gap-0"
+    data-testid="turn-drawer"
+  >
+    <Sheet.Header class="border-border flex-row flex-wrap items-center gap-2 border-b px-3 py-2.5 pr-12">
+      <Sheet.Title>{turn ? localTime(turn.startedAt) : t().records.loading}</Sheet.Title>
+    </Sheet.Header>
 
-<div
-  class="tr-drawer"
-  role="dialog"
-  aria-modal="true"
-  aria-label={t().records.turnDetail}
-  tabindex="-1"
-  use:modalTrap={{ enabled: true, onEscape: onClose }}
-  data-testid="turn-drawer"
->
-  <div class="tr-head">
-    <span class="tr-title">{turn ? localTime(turn.startedAt) : t().records.loading}</span>
-    <span class="tr-spacer"></span>
-    <button type="button" class="tr-icon" onclick={onClose} aria-label={t().records.close}>
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M4.2 4.2 L11.8 11.8 M11.8 4.2 L4.2 11.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-      </svg>
-    </button>
-  </div>
-
-  {#if turn}
-    <div class="tr-meta">
-      <span class="tr-when">{turn.startedAt}</span>
-      <!-- ⚠️ 从数据取，不硬编码 —— 设计稿第一版写死「284s」，跟数据 92s 对不上 -->
-      {#if elapsedLabel}
-        <span class="tr-chip">{elapsedLabel}</span>
-      {/if}
-      {#if turn.endReason}
-        <span class="tr-chip bad">{t().records.abnormalEnd}</span>
-      {:else}
-        <span class="tr-chip">{t().records.normalEnd}</span>
-      {/if}
-    </div>
-  {/if}
-
-  <div class="tr-body">
-    {#if error}
-      <div class="tr-error">{t().records.loadFailed}{error}</div>
-    {:else if loading}
-      <div class="tr-loading">{t().records.loading}</div>
-    {:else if !turn}
-      <div class="tr-loading">{t().records.turnNotFound}</div>
-    {:else if messages.length === 0}
-      <div class="tr-loading">{t().records.turnEmpty}</div>
-    {:else}
-      <div class="tr-stream">
-        {#each messages as m (m.id)}
-          <ChatMessage message={m} {peerAvatar} />
-        {/each}
+    {#if turn}
+      <div class="border-border bg-muted/50 flex flex-none flex-wrap items-center gap-2 border-b px-3 py-2">
+        <span class="font-mono text-xs">{turn.startedAt}</span>
+        <!-- ⚠️ 从数据取，不硬编码 —— 设计稿第一版写死「284s」，跟数据 92s 对不上 -->
+        {#if elapsedLabel}
+          <Badge variant="secondary" class="font-mono">{elapsedLabel}</Badge>
+        {/if}
+        {#if turn.endReason}
+          <Badge variant="destructive">{t().records.abnormalEnd}</Badge>
+        {:else}
+          <Badge variant="secondary">{t().records.normalEnd}</Badge>
+        {/if}
       </div>
     {/if}
-  </div>
 
-  <!-- ⚠️ 只读提示：不加这条，用户会以为能在抽屉里接着聊 -->
-  <div class="tr-readonly">
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <rect x="3.4" y="6.8" width="9.2" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4" />
-      <path d="M5.6 6.8 V5.2 a2.4 2.4 0 0 1 4.8 0 V6.8" fill="none" stroke="currentColor" stroke-width="1.4" />
-    </svg>
-    <span>{t().records.readonlyNote}</span>
-  </div>
-</div>
+    <div class="min-h-0 flex-1 overflow-y-auto p-3 overscroll-contain">
+      {#if error}
+        <p class="text-destructive p-5 text-center text-xs">
+          {t().records.loadFailed}{error}
+        </p>
+      {:else if loading}
+        <div class="flex flex-col gap-3">
+          <Skeleton class="h-12 w-full" />
+          <Skeleton class="h-20 w-2/3" />
+          <Skeleton class="h-12 w-5/6" />
+        </div>
+      {:else if !turn}
+        <Empty.Root class="py-10">
+          <Empty.Header>
+            <Empty.Title>{t().records.turnNotFound}</Empty.Title>
+          </Empty.Header>
+        </Empty.Root>
+      {:else if messages.length === 0}
+        <Empty.Root class="py-10">
+          <Empty.Header>
+            <Empty.Title>{t().records.turnEmpty}</Empty.Title>
+          </Empty.Header>
+        </Empty.Root>
+      {:else}
+        <!-- ⚠️ 这里**不写消息样式** —— 全在 `ChatMessage.svelte` 里。
+             这个类只管「竖排 + 间距」。 -->
+        <div class="flex flex-col gap-3">
+          {#each messages as m (m.id)}
+            <ChatMessage message={m} {peerAvatar} />
+          {/each}
+        </div>
+      {/if}
+    </div>
 
-<style>
-  .tr-scrim {
-    position: absolute;
-    inset: 0;
-    z-index: 60;
-    background: var(--scrim);
-  }
-  .tr-drawer {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 61;
-    width: 78%;
-    display: flex;
-    flex-direction: column;
-    background: var(--pane-2);
-    border-left: 1px solid var(--border);
-    box-shadow: var(--shadow-side);
-    /*
-     * ⭐ `outline: none` 故意的（#1160 B2）：容器是 `role="dialog" tabindex="-1"`（`:90-96`），
-     *   只被程序聚焦（开抽屉时收焦点），Tab 到不了它 ⇒ 不画环。
-     */
-    outline: none;
-  }
-
-  .tr-head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-3);
-    border-bottom: 1px solid var(--border-soft);
-    flex: 0 0 auto;
-  }
-  .tr-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-1);
-  }
-  .tr-spacer {
-    flex: 1;
-  }
-  .tr-icon {
-    width: 26px;
-    height: 26px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-3);
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-  }
-  .tr-icon:hover {
-    background: var(--accent);
-    color: var(--text-1);
-  }
-  .tr-icon svg {
-    width: 15px;
-    height: 15px;
-  }
-
-  .tr-meta {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-    padding: var(--sp-2) var(--sp-3);
-    border-bottom: 1px solid var(--border-soft);
-    background: var(--sunken);
-    flex: 0 0 auto;
-  }
-  .tr-when {
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    color: var(--text-2);
-  }
-  .tr-chip {
-    font-size: var(--fs-label);
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: 4px;
-    background: var(--pane);
-    border: 1px solid var(--border);
-    color: var(--text-3);
-    font-family: var(--font-mono);
-  }
-  .tr-chip.bad {
-    background: var(--danger-bg);
-    border-color: var(--danger-line);
-    color: var(--danger);
-  }
-
-  .tr-body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: var(--sp-3);
-    overscroll-behavior: contain;
-  }
-
-  /* ⚠️ 这里**不写消息样式** —— 全在 `ChatMessage.svelte` 里。
-     这个类只管「竖排 + 间距」。 */
-  .tr-stream {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-  }
-
-  .tr-readonly {
-    flex: 0 0 auto;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    border-top: 1px solid var(--border-soft);
-    background: var(--sunken);
-    font-size: 11px;
-    color: var(--text-4);
-  }
-  .tr-readonly svg {
-    width: 11px;
-    height: 11px;
-    flex: 0 0 auto;
-    color: var(--text-5);
-  }
-
-  .tr-loading,
-  .tr-error {
-    padding: var(--sp-5);
-    text-align: center;
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-  .tr-error {
-    color: var(--danger);
-  }
-</style>
+    <!-- ⚠️ 只读提示：不加这条，用户会以为能在抽屉里接着聊 -->
+    <div
+      class="border-border bg-muted/50 text-muted-foreground flex flex-none items-center gap-2 border-t px-3 py-2 text-xs"
+    >
+      <LockIcon class="size-3" />
+      <span>{t().records.readonlyNote}</span>
+    </div>
+  </Sheet.Content>
+</Sheet.Root>
