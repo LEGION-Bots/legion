@@ -161,7 +161,7 @@
     {/if}
 
     <!-- 备选列表 -->
-    <div class="flex max-h-72 flex-col gap-1 overflow-y-auto">
+    <div class="-m-1 flex max-h-72 flex-col gap-1 overflow-y-auto p-1">
       <!-- ⭐ 空签名（默认项，固定第一行，不落盘、不可删）—— 点它 = 清签名 -->
       <Button
         variant="ghost"
