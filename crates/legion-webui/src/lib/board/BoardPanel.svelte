@@ -499,7 +499,9 @@
                     )}
                   </span>
                 </div>
-                <MarkdownBody source={n.body} class="max-w-[65ch]" />
+                <!-- #1818：公告正文不设 max-w-[65ch]（#1784 ③ 加的）—— 实测 1600×900、右栏收起：块宽 1312 / 正文区 1286，
+                     65ch 只用到 506px，右边空出一大半还提前换行（煊 2026-12-27 报）。章程块仍留着 65ch。 -->
+                <MarkdownBody source={n.body} />
               </article>
             {/each}
           </div>
