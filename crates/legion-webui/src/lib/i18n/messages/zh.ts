@@ -3479,7 +3479,7 @@ export const zh = {
     noticeEditTitle: "编辑公告",
     noticeEdit: "编辑",
     noticeDelete: "删除",
-    noticeDeleteConfirm: "删除这条公告？（删了不能恢复）",
+    noticeDeleteConfirm: "删了不能恢复。",
     noticeTitleLabel: "标题",
     noticeBodyLabel: "正文",
     noticeBodyPlaceholder: "写点什么…（支持 markdown）",
@@ -3495,7 +3495,7 @@ export const zh = {
     proposeBodyPlaceholder: "正文（支持 markdown；@他 叫醒人、@all 叫醒全员）",
     proposeSubmit: "发帖",
     proposeDelete: "删除帖子",
-    proposeDeleteConfirm: "删除这条帖子？它下面的回复会一起删掉（不能恢复）",
+    proposeDeleteConfirm: "它下面的回复会一起删掉，不能恢复。",
     postKindLabel: "类型",
     postKindPropose: "普通帖",
     postKindNotice: "公告",
@@ -3514,7 +3514,7 @@ export const zh = {
     sectionEdit: "编辑",
     sectionEditTitle: "编辑部门",
     sectionDelete: "解散",
-    sectionDeleteConfirm: (name: string) => `解散「${name}」？部门里的帖子、成员、已读记录会一起删掉，不能恢复（待办列表和条目保留）。`,
+    sectionDeleteConfirm: () => "部门里的帖子、成员、已读记录会一起删掉，不能恢复（待办列表和条目保留）。",
     leadSet: "设为领队",
     leadUnset: "取消领队",
     memberToggle: "成员",
@@ -3535,6 +3535,36 @@ export const zh = {
     outcomePlaceholder: "补充说明（可选；留空回复就只有「采纳」）",
     outcomeHint: "采纳会自动建一条 pending 待办；这里写的会拼成一条回复（[采纳]说明）",
     reasonPlaceholder: "为什么没采纳",
+
+    /** 表单：必填缺项的字段级提示（#1788） */
+    fieldRequired: "请填写这一项",
+    charterNeedContent: "至少写一块内容（项目纪律 / 项目目录 / 分工）",
+    postDialogDesc: "写标题和正文发一条帖；正文里 @成员 叫醒他、@all 叫醒全员",
+    newSectionDesc: "给新部门起名，并挑出成员与领队",
+    sectionEditDesc: "改部门名称、成员和领队",
+    membersDesc: "勾选这个部门有哪些成员、谁是领队",
+
+    /** 关前确认：放弃未保存的修改（#1786） */
+    discardTitle: "放弃未保存的修改？",
+    discardBody: "你写的内容还没保存，关掉就没了。",
+    discardKeep: "继续编辑",
+    discardConfirm: "放弃修改",
+
+    /** 存完 toast（#1786） */
+    postSaved: "已发布",
+    noticeUpdated: "公告已更新",
+    charterSaved: "章程已保存",
+    sectionSaved: "部门已更新",
+    sectionCreated: "部门已创建",
+    membersSaved: "成员已保存",
+
+    /** 危险操作确认框（#1787） */
+    noticeDeleteTitle: "删除这条公告？",
+    noticeDeleteAction: "删除公告",
+    proposeDeleteTitle: "删除这条帖子？",
+    proposeDeleteAction: "删除帖子",
+    sectionDeleteTitle: (name: string) => `解散「${name}」？`,
+    sectionDeleteAction: "解散部门",
   },
 
 };

@@ -64,6 +64,7 @@
       />
       <span class="min-w-0 flex-1 truncate text-sm" title={r.label}>{r.label}</span>
       <Toggle
+        type="button"
         size="sm"
         variant="outline"
         pressed={inDept}
@@ -75,6 +76,7 @@
         {inDept ? f.memberOn : f.memberJoin}
       </Toggle>
       <Toggle
+        type="button"
         size="sm"
         class={isLead ? "text-primary hover:text-primary" : ""}
         pressed={isLead}

@@ -70,6 +70,7 @@
   import PostDetailDialog from "./PostDetailDialog.svelte";
   import PostDialog from "./PostDialog.svelte";
   import SectionEditDialog from "./SectionEditDialog.svelte";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
 
   let {
     sectionId,
@@ -237,33 +238,39 @@
     return p.authorKind === "agent" ? `agent:${labelOf(p.authorId)}` : "user";
   }
 
-  async function removeNotice(n: BoardPost): Promise<void> {
-    if (!confirm(f.noticeDeleteConfirm)) return;
-    actionError = "";
-    try {
-      await boardStore.deleteNotice(sectionId, n.id);
-    } catch (e) {
-      actionError = f.saveFailed(e instanceof Error ? e.message : String(e));
-    }
+  /** 危险操作的确认框（#1787）—— 删公告 / 删帖 / 解散部门 3 个入口共用；`null` = 没在确认 */
+  let pendingDelete = $state<
+    | { kind: "notice"; post: BoardPost }
+    | { kind: "post"; post: BoardPost }
+    | { kind: "section" }
+    | null
+  >(null);
+
+  function askRemoveNotice(n: BoardPost): void {
+    pendingDelete = { kind: "notice", post: n };
   }
 
-  async function removePropose(p: BoardPost): Promise<void> {
-    if (!confirm(f.proposeDeleteConfirm)) return;
-    actionError = "";
-    try {
-      await boardStore.deletePropose(sectionId, p.id);
-    } catch (e) {
-      actionError = f.saveFailed(e instanceof Error ? e.message : String(e));
-    }
+  function askRemovePropose(p: BoardPost): void {
+    pendingDelete = { kind: "post", post: p };
   }
 
-  async function dissolveSection(): Promise<void> {
-    if (!board) return;
-    if (!confirm(f.sectionDeleteConfirm(board.section.name))) return;
+  function askDissolve(): void {
+    if (board) pendingDelete = { kind: "section" };
+  }
+
+  /** 确认框里点了危险按钮（Esc / 遮罩 → 取消，什么都不做） */
+  async function runDelete(): Promise<void> {
+    const target = pendingDelete;
+    if (!target) return;
+    pendingDelete = null;
     actionError = "";
     try {
-      const ok = await boardStore.deleteSection(sectionId);
-      if (ok) onDeleted?.();
+      if (target.kind === "notice") await boardStore.deleteNotice(sectionId, target.post.id);
+      else if (target.kind === "post") await boardStore.deletePropose(sectionId, target.post.id);
+      else {
+        const ok = await boardStore.deleteSection(sectionId);
+        if (ok) onDeleted?.();
+      }
     } catch (e) {
       actionError = f.saveFailed(e instanceof Error ? e.message : String(e));
     }
@@ -330,7 +337,7 @@
           <DropdownMenu.Item
             variant="destructive"
             data-testid="board-section-delete"
-            onSelect={() => void dissolveSection()}>{f.sectionDelete}</DropdownMenu.Item
+            onSelect={askDissolve}>{f.sectionDelete}</DropdownMenu.Item
           >
         {/if}
       </DropdownMenu.Content>
@@ -444,7 +451,7 @@
                     {@render actionIcon(
                       f.noticeDelete,
                       "board-notice-delete",
-                      () => void removeNotice(n),
+                      () => askRemoveNotice(n),
                       true,
                     )}
                   </span>
@@ -528,7 +535,7 @@
                     "board-post-delete",
                     (e) => {
                       e.stopPropagation();
-                      void removePropose(p);
+                      askRemovePropose(p);
                     },
                     true,
                   )}
@@ -606,6 +613,29 @@
 {/if}
 {#if detail}
   <PostDetailDialog {sectionId} post={detail} onClose={() => (detail = null)} />
+{/if}
+
+{#if pendingDelete && board}
+  <ConfirmDialog
+    testid="board-confirm-{pendingDelete.kind}"
+    title={pendingDelete.kind === "notice"
+      ? f.noticeDeleteTitle
+      : pendingDelete.kind === "post"
+        ? f.proposeDeleteTitle
+        : f.sectionDeleteTitle(board.section.name)}
+    body={pendingDelete.kind === "notice"
+      ? f.noticeDeleteConfirm
+      : pendingDelete.kind === "post"
+        ? f.proposeDeleteConfirm
+        : f.sectionDeleteConfirm()}
+    confirmLabel={pendingDelete.kind === "notice"
+      ? f.noticeDeleteAction
+      : pendingDelete.kind === "post"
+        ? f.proposeDeleteAction
+        : f.sectionDeleteAction}
+    onCancel={() => (pendingDelete = null)}
+    onConfirm={() => void runDelete()}
+  />
 {/if}
 
 <style>
