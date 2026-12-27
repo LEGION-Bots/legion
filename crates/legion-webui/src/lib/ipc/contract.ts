@@ -4326,7 +4326,7 @@ export interface Commands {
   boardReadPost: { args: { sectionId: string; postId: string }; result: Thread | null };
   /** 发一条帖（charter / notice / propose）。改版带 `input.supersedes`。 */
   boardCreatePost: { args: { input: BoardPostInput }; result: BoardPost };
-  /** 回一条 propose（charter / notice 不可回，V7）。 */
+  /** 回一条顶层帖（任何顶层帖都能回；回复不能当父帖）。 */
   boardReply: { args: { sectionId: string; postId: string; body: string }; result: BoardPost };
   /**
    * 拍板：accepted 自动建一条 pending 待办（`outcome` 可选自由文本）；rejected 必带 reason；
@@ -4343,7 +4343,7 @@ export interface Commands {
     };
     result: BoardPost;
   };
-  /** 改一条公告 —— 版本 +1；urgent 勾了就叫醒全员（除作者），没勾不发。 */
+  /** 改一条公告 —— 版本 +1；叫醒改正文 `@`（只叫醒新加进去的那些）。 */
   boardEditNotice: {
     args: { sectionId: string; postId: string; input: NoticeEditInput };
     result: BoardPost;
