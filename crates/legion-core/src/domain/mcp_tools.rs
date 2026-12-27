@@ -122,6 +122,11 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "type": "string",
                     "description": "install 用：显示名（可中文）。省略时用 id"
                 },
+                "icon": {
+                    "type": "string",
+                    "description": "install 用：server 图标 URL（`https://…` 或 `data:image/…`）。\
+                                   从 registry 条目原样传；写进 mcp toml 的 `icon`，右栏 MCP App 在 server 没自报 icons 时显示。不安全地址会被忽略"
+                },
                 "shared": {
                     "type": "boolean",
                     "description": "install 用：`true` = 装到**公共**（`~/.legion/mcp/`，id 不带前缀，所有 agent 都能 attach）；\
@@ -244,6 +249,35 @@ mod tests {
             desc.contains("公共"),
             "必须说清 true 是装到公共（谁都能 attach）：{desc}"
         );
+    }
+
+    /// ⭐ `install` 的 `icon` 必须在声明里看得见（同 #471 / #1159 的病根：
+    /// 执行体读 `args["icon"]` 只是代码路径通，schema 里没有模型就生成不出来）。
+    #[test]
+    fn install_的_icon_在声明里看得见() {
+        let mcp = tools()
+            .into_iter()
+            .find(|t| t.name == "legion_mcp")
+            .expect("应该有 legion_mcp 这个工具");
+        let props = mcp
+            .input_schema
+            .as_ref()
+            .and_then(|s| s.get("properties"))
+            .and_then(|p| p.as_object())
+            .expect("legion_mcp 应该有 properties");
+        let icon = props
+            .get("icon")
+            .expect("⚠️ schema 里没有 icon —— agent 装的时候传不进图标");
+        assert_eq!(
+            icon.get("type").and_then(|t| t.as_str()),
+            Some("string"),
+            "icon 该声明成 string：{icon}"
+        );
+        let desc = icon
+            .get("description")
+            .and_then(|d| d.as_str())
+            .unwrap_or("");
+        assert!(desc.contains("https"), "要说明只接受安全 URL：{desc}");
     }
 
     /// ⭐⭐ #1615：`auth` 必须在**声明**里看得见。

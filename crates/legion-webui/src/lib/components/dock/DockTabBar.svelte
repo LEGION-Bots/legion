@@ -92,7 +92,7 @@
    */
   import { ChevronLeft, Plus, X } from "@lucide/svelte";
   import type { Tab, TabId, Workbench } from "$lib/workbench/model";
-  import { badgeOfTab, iconOfTab, labelOfTab } from "$lib/workbench/model";
+  import { badgeOfTab, iconOfTab, iconUrlOfTab, labelOfTab } from "$lib/workbench/model";
   import { t } from "$lib/i18n/index.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
@@ -130,6 +130,7 @@
   const labelOf = (tab: Tab) => labelOfTab(tab, apps, t().dock.blankTab);
   const badgeOf = (tab: Tab) => badgeOfTab(tab, apps);
   const iconOf = (tab: Tab) => iconOfTab(tab, apps);
+  const iconUrlOf = (tab: Tab) => iconUrlOfTab(tab, apps);
 
   const addDisabled = $derived(tabs.length === 0);
   const addLabel = $derived(addDisabled ? t().dock.addTabDisabled : t().dock.addTab);
@@ -300,6 +301,10 @@
             -->
             {#if TabIcon}
               <span class="tab-icon" aria-hidden="true"><TabIcon size={13} /></span>
+            {:else if iconUrlOf(tab)}
+              <span class="tab-icon" aria-hidden="true">
+                <img class="tab-img" src={iconUrlOf(tab)} alt="" referrerpolicy="no-referrer" />
+              </span>
             {:else if badgeOf(tab)}
               <Badge variant="secondary" class="tab-badge" data-tab-badge>{badgeOf(tab)}</Badge>
             {/if}
@@ -406,6 +411,15 @@
     flex: 0 0 auto;
     color: var(--text-3);
     line-height: 1.4;
+  }
+
+  /* MCP App 的图片图标：跟 lucide 图标同 13px 槽位，不把 42px 的条撑高 */
+  .tab-name :global(.tab-img) {
+    display: block;
+    width: 13px;
+    height: 13px;
+    object-fit: contain;
+    border-radius: var(--radius-sm);
   }
 
   .label {

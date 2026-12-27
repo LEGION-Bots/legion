@@ -281,7 +281,7 @@ pub use domain::capability::{
     AuthorityError, Decision, Principal, Reason, ToolHints, ToolPolicy, ToolRef,
 };
 pub use domain::mcp::{
-    AuthChallenge, CapabilityProbe, DeclaredCapabilities, McpCost, McpError, McpServerConfig,
+    AuthChallenge, CapabilityProbe, DeclaredCapabilities, Icon, McpCost, McpError, McpServerConfig,
     McpServerStatus, McpTransport, ResourceRef, ServerCapability, ToolCost, UiResource,
     UiResourceCsp, UiResourceMeta, UiResourcePermissions,
 };

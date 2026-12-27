@@ -232,6 +232,18 @@ describe("buildInstallPrompt：按 agent 需要的四件事拼题词", () => {
     expect(buildInstallPrompt({ ...remoteEntry, auth: "Dgc-Token" }, false, M)).not.toContain("dgcCredential");
   });
 
+  it("⭐ 条目带 icon：题词里点名把图标 URL 传给 icon 参数；没有就不拼那一行", () => {
+    const withIcon = buildInstallPrompt(
+      { ...remoteEntry, icon: "https://example.test/icon.png" },
+      false,
+      M,
+    );
+    expect(withIcon).toContain("https://example.test/icon.png");
+    expect(withIcon).toContain("icon");
+    // 负控：没图标 ⇒ 不出现这句（也不该编一个空行）
+    expect(buildInstallPrompt(remoteEntry, false, M)).not.toContain("图标：");
+  });
+
   it("简介 / env 说明是外部文本：压成一行、超 200 字截断", () => {
     const long = "第一行\n第二行 " + "x".repeat(300);
     const text = buildInstallPrompt(
@@ -394,5 +406,12 @@ describe("InstallDialog 源码守卫（#1604）", () => {
     expect(at).toBeGreaterThan(-1);
     const body = p.slice(at, p.indexOf("mcpStore.install(", at));
     expect(body).toContain("dgcCredential: isDgcTokenAuth(entry?.auth)");
+  });
+
+  it("⭐ 安装请求带 icon，值来自 registry 条目 entry?.icon", () => {
+    const p = stripComments(dialogSrc());
+    const at = p.indexOf("const req: McpInstallRequest");
+    const body = p.slice(at, p.indexOf("mcpStore.install(", at));
+    expect(body).toContain("icon: entry?.icon ?? null");
   });
 });

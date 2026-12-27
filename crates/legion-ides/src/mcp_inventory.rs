@@ -201,6 +201,7 @@ mod tests {
         let mut m = McpManager::new();
         for id in ids {
             m.register(McpServerConfig {
+                icon: None,
                 dgc_credential: false,
 
                 owner: None,

@@ -1908,6 +1908,8 @@ export const en: Messages = {
       "Registry annotation: auth " + auth + " (reference only; the actual connection result wins)",
     installPromptDgcCredentialNote:
       "This server needs dgc credentials: pass dgcCredential: true when installing it (otherwise X-DGC-Credential won't be injected).",
+    installPromptIconNote: (url: string) =>
+      "Icon: " + url + " — pass it as the icon parameter when installing (writes mcp toml; the right-pane MCP App shows it when the server reports no icon).",
     installPromptPublicNote: "Install it for public (one config shared by all agents).",
     installPromptToAgent: (name: string) =>
       "This prompt will be sent to \"" + name + "\", which will install it.",

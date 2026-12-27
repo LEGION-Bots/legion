@@ -160,6 +160,7 @@ fn echoed_token_never_reaches_the_log_file() {
 
     // ── 真刷一次 ──────────────────────────────────────────
     let cfg = legion_core::domain::mcp::McpServerConfig {
+        icon: None,
         dgc_credential: false,
 
         id: "srv".to_string(),

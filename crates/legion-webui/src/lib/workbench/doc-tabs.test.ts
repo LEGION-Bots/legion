@@ -22,6 +22,7 @@ import {
   appNameOf,
   badgeOfTab,
   iconOfTab,
+  iconUrlOfTab,
   blankTab,
   canBecomeDoc,
   closeTabById,
@@ -250,6 +251,18 @@ describe("tab 上的名字 / Badge", () => {
   it("app 不在目录里 ⇒ **null**（不编一个默认图标）", () => {
     const tab = { id: "t", target: { kind: "app" as const, appId: "gone" } };
     expect(iconOfTab(tab, WORKBENCHES)).toBeNull();
+  });
+
+  it("iconUrlOfTab：外部 MCP App 的图片图标只在 app tab 上返回；doc / blank / 不在目录 ⇒ null", () => {
+    const app = { id: "mcp-x", badge: "X", iconUrl: "https://example.test/x.png", mount: { kind: "mcp" as const, serverId: "s", tool: "t" } };
+    const appTab = { id: "t", target: { kind: "app" as const, appId: "mcp-x" } };
+    expect(iconUrlOfTab(appTab, [app])).toBe("https://example.test/x.png");
+    // 没有 iconUrl 的 app（内建 / 无图标的 MCP App）⇒ null
+    const noUrl = { id: "mcp-y", badge: "Y" };
+    expect(iconUrlOfTab({ id: "t", target: { kind: "app" as const, appId: "mcp-y" } }, [noUrl])).toBeNull();
+    expect(iconUrlOfTab(docTab("d", "/tmp/a.pdf", null), [app])).toBeNull();
+    expect(iconUrlOfTab(blankTab("b"), [app])).toBeNull();
+    expect(iconUrlOfTab({ id: "t", target: { kind: "app" as const, appId: "gone" } }, [app])).toBeNull();
   });
 });
 

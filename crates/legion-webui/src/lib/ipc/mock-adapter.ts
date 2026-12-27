@@ -2323,6 +2323,7 @@ export const mockHandlers: MockHandlers = {
       status: "stopped",
       enabled: true,
       capability: looksOauth ? MOCK_NEEDS_AUTH : null,
+      icon: req.icon ?? undefined,
     });
     return {
       id,
@@ -2972,6 +2973,8 @@ type MockMcpEntry = {
    * 否则那段文案永远只有单测验过，没人见过它长什么样。
    */
   capability?: McpCapability | null;
+  /** ⭐ 安装时从 registry 带来的图标 URL（写进 toml `icon` 的模拟） */
+  icon?: string;
 };
 
 /** mock 的注册表（**只活在内存里**，刷新页面就没了 —— 夹具该有的样子）。 */
@@ -3203,6 +3206,8 @@ function mockMcpView(e: MockMcpEntry): McpServerView {
     status: e.status,
     tools,
     uiResources: fetched ? [{ uri, mime: "text/html;profile=mcp-app" }] : [],
+    // ⭐ server 没自报 icons 时，真实现用 toml `icon` 兜底；夹具直接带同一形状
+    icons: e.icon ? [{ src: e.icon }] : [],
     /*
      * ⭐ 成本照样算：用跟 Rust `McpCost::probe` **同一套估法**太重了，
      * 这里只要**形状对**（UI 才能验渲染），数字是假的。

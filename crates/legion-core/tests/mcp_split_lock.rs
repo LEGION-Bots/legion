@@ -63,6 +63,7 @@ fn mark_path(tag: &str) -> (tempfile::TempDir, PathBuf) {
 
 fn server(id: &str, mark: &std::path::Path, hang_secs: u32) -> McpServerConfig {
     McpServerConfig {
+        icon: None,
         dgc_credential: false,
 
         owner: None,

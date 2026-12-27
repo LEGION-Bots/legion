@@ -57,6 +57,7 @@ impl Harness {
             .lock()
             .unwrap()
             .register(McpServerConfig {
+                icon: None,
                 dgc_credential: false,
 
                 owner: Some("t1".to_string()),

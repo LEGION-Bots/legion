@@ -178,6 +178,11 @@
                 <Item.Media variant="icon" class="lp-icon size-10 rounded-md">
                   <Icon class="size-5" />
                 </Item.Media>
+              {:else if app.iconUrl}
+                <!-- ⭐ 外部 MCP App 的图标（tool.icons → server.icons → toml icon） -->
+                <Item.Media variant="icon" class="lp-icon size-10 rounded-md">
+                  <img class="lp-img" src={app.iconUrl} alt="" referrerpolicy="no-referrer" />
+                </Item.Media>
               {:else if app.badge}
                 <!--
                   ⚠️ 首字也占**同一块 40px 的 media 块**（2026-12-19 煊：「跟浏览器那些 app 的
@@ -224,9 +229,15 @@
               onclick={() => (openGroup = g)}
               onkeydown={(e) => keyPickLauncher(e, g)}
             >
-              <Item.Media variant="icon" class="lp-icon lp-badge-tile size-10 rounded-md">
-                <span class="lp-glyph" aria-hidden="true">{g.badge}</span>
-              </Item.Media>
+              {#if g.iconUrl}
+                <Item.Media variant="icon" class="lp-icon size-10 rounded-md">
+                  <img class="lp-img" src={g.iconUrl} alt="" referrerpolicy="no-referrer" />
+                </Item.Media>
+              {:else}
+                <Item.Media variant="icon" class="lp-icon lp-badge-tile size-10 rounded-md">
+                  <span class="lp-glyph" aria-hidden="true">{g.badge}</span>
+                </Item.Media>
+              {/if}
               <Item.Content>
                 <Item.Title>{g.serverName}</Item.Title>
                 <Item.Description class="line-clamp-1">{t().dock.toolLauncherCard(g.tools.length)}</Item.Description>
@@ -351,6 +362,15 @@
     font-size: 18px;
     font-weight: var(--fw-strong);
     line-height: 1;
+  }
+
+  /* MCP App 的图片图标：撑满同一个 40px 图标块，不裁切（contain） */
+  .lp :global(.lp-img) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    border-radius: inherit;
   }
 
   /*

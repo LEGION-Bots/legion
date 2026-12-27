@@ -206,6 +206,7 @@
           name={appNameOf(app)}
           badge={app.badge}
           icon={app.icon}
+          iconUrl={app.iconUrl}
           tool={target?.tool}
           message={session?.message}
           onHelp={askPartner}

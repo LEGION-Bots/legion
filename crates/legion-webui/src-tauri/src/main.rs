@@ -169,6 +169,13 @@ struct McpServerView {
     tools: Vec<legion_core::ToolDescriptor>,
     /// 就绪时有：它提供哪些**界面资源**（`ui://` 那些 = 可做工作台的）
     ui_resources: Vec<UiResourceView>,
+    /// ⭐ **右栏 MCP App 的图标候选**（已过安全闸）：
+    /// - `ready` 且 server 握手里自报了 `serverInfo.icons` ⇒ 那些（原样，保序）
+    /// - 否则 / 为空 ⇒ 兜底用 toml 里的 `icon`（安装时从 registry 写入）
+    ///
+    /// 工具级 `tools[].icons` 在 `tools` 里照旧随 `ToolDescriptor` 序列化；
+    /// 目录取图标优先级：`tool.icons` → `server.icons` → 首字 badge。
+    icons: Vec<legion_core::Icon>,
     /// ⭐ **这套工具面要花多少 token**（#341 / #355 的核心价值）
     ///
     /// 只有 `Ready` 时才有 —— 没起拿不到 `tools/list`，就无从算起。
@@ -343,6 +350,7 @@ fn view_of(
         error: None,
         tools: vec![],
         ui_resources: vec![],
+        icons: vec![],
         cost: None,
         capability: None,
         config_present: legion_core::mcp::config_path(cfg, roots).exists(),
@@ -351,6 +359,8 @@ fn view_of(
     match st {
         McpServerStatus::Ready(cap) => {
             v.tools = cap.tools.clone();
+            // ⭐ 握手自报的 icons 优先；为空时下面用 toml `icon` 兜底
+            v.icons = cap.icons.clone();
             v.ui_resources = cap
                 .resources
                 .iter()
@@ -396,6 +406,11 @@ fn view_of(
         // ⚠️ Stopped / Failed 时 **cost 保持 None** —— 没起就没拿到 tools/list。
         //    界面上要显示「未检测」而不是 0，0 会被读成「不花钱」。
         McpServerStatus::Stopped => {}
+    }
+    // ⭐ 兜底：server 没自报 icons（或没就绪）⇒ 用安装时写进 toml 的 icon。
+    //    只在握手 icons 为空时补 —— 不覆盖 server 自己声明的图标。
+    if v.icons.is_empty() {
+        v.icons.extend(cfg.icon.iter().cloned());
     }
     v
 }
@@ -4863,6 +4878,7 @@ mod mcp_view_tests {
 
     fn cfg(owner: Option<&str>) -> McpServerConfig {
         McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: owner.map(str::to_string),
@@ -5431,6 +5447,62 @@ mod mcp_view_tests {
         ));
         assert!(j["cost"].is_object(), "Ready 了就该有 cost 对象：{j}");
         assert_eq!(j["cost"]["toolsTokensEst"], 0, "空工具面就是 0：{j}");
+    }
+
+    /// ⭐ 右栏 MCP App 图标的数据源 —— 只断**序列化后的 JSON**（前端看到的就是它）：
+    /// 工具级 `tools[].icons` 过线；server 级 `icons` 握手优先、toml `icon` 兜底。
+    #[test]
+    fn icons_从握手和_tool_传到_json_并带_toml_兜底() {
+        let (r, _home) = fake_roots("icons-wire");
+        let icon = |src: &str| legion_core::Icon::parse_src(src).expect("安全 URL 该过闸");
+
+        // ① 工具级 / server 级都在 JSON 里
+        let mut t = tool("draw");
+        t.icons = vec![icon("https://example.test/tool.png")];
+        let mut cap = cap_with(vec![t]);
+        cap.icons = vec![icon("https://example.test/server.png")];
+        let j = to_json(&view_of(
+            &cfg(None),
+            &McpServerStatus::Ready(cap.clone()),
+            &r,
+            None,
+        ));
+        assert_eq!(
+            j["icons"][0]["src"], "https://example.test/server.png",
+            "server 自报 icons 没过线：{j}"
+        );
+        assert_eq!(
+            j["tools"][0]["icons"][0]["src"], "https://example.test/tool.png",
+            "tools[].icons 没过线：{j}"
+        );
+
+        // ② 握手 icons 为空 ⇒ toml `icon` 兜底
+        let mut c = cfg(None);
+        c.icon = Some(icon("https://example.test/toml.png"));
+        let mut cap2 = cap.clone();
+        cap2.icons.clear();
+        let j = to_json(&view_of(&c, &McpServerStatus::Ready(cap2), &r, None));
+        assert_eq!(
+            j["icons"][0]["src"], "https://example.test/toml.png",
+            "toml icon 兜底没接上：{j}"
+        );
+
+        // ③ 两者都有 ⇒ server 优先，不把 toml 混进来
+        let mut cap3 = cap;
+        cap3.tools.clear();
+        let j = to_json(&view_of(&c, &McpServerStatus::Ready(cap3), &r, None));
+        assert_eq!(
+            j["icons"].as_array().map(|a| a.len()),
+            Some(1),
+            "server icons 非空时不该再混 toml icon：{j}"
+        );
+        assert_eq!(j["icons"][0]["src"], "https://example.test/server.png");
+
+        // ④ stopped 也带 toml 兜底；⑤ 都没有 ⇒ 显式空数组（不是字段消失）
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r, None));
+        assert_eq!(j["icons"][0]["src"], "https://example.test/toml.png");
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Stopped, &r, None));
+        assert_eq!(j["icons"], serde_json::json!([]), "空也要有 icons 键：{j}");
     }
 }
 

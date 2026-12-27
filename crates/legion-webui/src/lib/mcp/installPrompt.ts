@@ -45,6 +45,7 @@ export type PromptFields = Pick<
   | "install"
   | "env"
   | "auth"
+  | "icon"
 >;
 
 /** 本地包那条题词要的一组值（传给 `installPromptPackage` 这个 i18n 函数） */
@@ -87,6 +88,8 @@ export type InstallPromptMessages = {
   installPromptAuth: (auth: string) => string;
   /** `auth === "dgc-token"` 时追加：告诉 agent 安装时传 `dgcCredential: true`（#1657） */
   installPromptDgcCredentialNote: string;
+  /** 条目带图标时追加：告诉 agent 安装时把 icon URL 原样传给 `icon` 参数 */
+  installPromptIconNote: (url: string) => string;
   /** 选「公共」时追加的那段（点名装到公共） */
   installPromptPublicNote: string;
 };
@@ -146,6 +149,9 @@ export function buildInstallPrompt(
   if (auth) lines.push(m.installPromptAuth(auth));
   // #1657：dgc 自营条目 —— agent 装时要传 `dgcCredential: true`，不传 = false ⇒ 不注头。
   if (isDgcTokenAuth(auth)) lines.push(m.installPromptDgcCredentialNote);
+  // ⭐ registry 条目带图标 ⇒ 让 agent 装时把 URL 原样传 `icon`，落进 toml `icon`
+  const icon = e.icon?.trim();
+  if (icon) lines.push(m.installPromptIconNote(icon));
 
   if (forPublic) lines.push("", m.installPromptPublicNote);
   return lines.join("\n");

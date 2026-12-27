@@ -67,13 +67,17 @@ MCP server（外部：stdio / http）
 | 名字 | 一个 server 只有一条 UI 工具 ⇒ **server 名**；多条 ⇒ `server · tool`（否则 tab 上分不清）|
 | 副行 `desc` | 入口工具自己报的 `description` **首行**（空 / 全空白 ⇒ 退回 `src`）|
 | `src` | `serverId · 工具名`（技术标识，悬停 tooltip）|
-| 徽标 | 名字首字（按 code point）|
+| 图标 | `tools[].icons` → `serverInfo.icons`（握手）→ toml `icon`（安装时从 registry 写入）→ 都没有才退首字徽标（`badge`）|
+| 徽标 | 名字首字（按 code point），**只在没有图标时**画 |
 
 **图标不编**：规范允许 server 声明 `icons`（`serverInfo` / `tools[]` / `resources[]` 三处）。
+Rust 侧解析后走 `Icon::parse` / `Icon::parse_src` 安全闸（只放 `https:` / `data:image/`、拒带凭证），
+`McpServerView.icons` 把 server 级图标（握手优先，空则用 toml `icon` 兜底）透传给前端；
+`catalog.ts` 再按 `safeIconSrc` 筛一次，渲染成 `<img referrerpolicy="no-referrer">`。
+安装时 registry 条目的 `icon` 经 `InstallRequest.icon` 写进 toml 顶层 `icon = "…"` ——
+跨版本契约：旧版 legion 的 `TomlConfig` 是 `deny_unknown_fields`，读到 `icon` 会整份加载失败，
+所以 `to_toml` 带 `# 需要 legion ≥ 1.2.0` 注释，发版顺序由 release owner 排。
 真 Excalidraw 三处都没填（也没有官方 registry 条目）⇒ 显示首字 `E`。
-Rust 侧已解析 `ToolDescriptor.icons` / `ServerCapability.icons` / `ResourceRef.icons`，
-但前端契约 `contract.ts` 还没声明 `icons`、View 也不带 server 级 icons ⇒
-**别的 server 就算填了，现在也到不了界面**。
 
 ⚠️ 目录只收 `ready` 的 server ⇒ 没起来 / 重启中就不在目录里（**没有上次能力缓存**）。
 
@@ -295,7 +299,7 @@ App 侧拒绝（拒绝会当场报错、看得见；App 是不可信的那一方
 - **inline / pip**：经煊拍板推迟（dock 只有 fullscreen）。
 - **种子只认当前会话**：别的会话的调用 `ignored-other-agent`；没有待看队列；没有「从历史手动重开」。
 - **`ui/message` / `ui/update-model-context` 的宿主事件没有订阅者** —— 已修（#1640 / #1668，2026-12-20）。
-- **图标**：一律首字；`icons` 没过线到前端。
+- **图标**：已接线（tool → server → toml `icon` → 首字降级）；真机视觉需人工确认。
 - 目录只收 `ready` 的 server（无能力缓存）。
 - `visibility` 是连接时的快照。
 - 换主题动态推 `hostContext.styles` 没做（建 bridge 时读一次）。

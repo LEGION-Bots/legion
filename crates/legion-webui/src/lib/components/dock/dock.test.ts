@@ -864,3 +864,49 @@ describe("展开预热 —— 右栏展开补拉 installed（不开 hub 也能�
     expect(dockSrc).not.toMatch(/import[^;]*mcpStore/);
   });
 });
+
+// ============ MCP App 图标 URL（iconUrl）：启动台 / tab / 工具启动器 ============
+//
+// 判据：有 iconUrl 时渲染 `<img>`（带 no-referrer），没 iconUrl 仍走首字 badge。
+// SSR 测得到 HTML；真机视觉（图片是否加载出来）要人眼看。
+
+describe("MCP App 图标 URL —— 启动台 / tab / 工具启动器", () => {
+  const iconApp: Workbench = {
+    ...withMcp,
+    id: "wb-icon-sample",
+    iconUrl: "https://example.test/app.png",
+  };
+
+  it("启动台卡：iconUrl 渲染成 img（lp-img + no-referrer），不画首字 badge", () => {
+    const out = renderDock({ tabs: [], apps: [iconApp] });
+    expect(out).toContain('class="lp-img"');
+    expect(out).toContain('src="https://example.test/app.png"');
+    expect(out).toContain('referrerpolicy="no-referrer"');
+    expect(out).not.toContain("lp-glyph");
+  });
+
+  it("tab 条：iconUrl 渲染成 img（tab-img + no-referrer），不画 tab-badge", () => {
+    const tab: Tab = { id: "tab-icon", target: { kind: "app", appId: iconApp.id } };
+    const out = renderDock({ tabs: [tab], active: tab, activeApp: iconApp, apps: [iconApp] });
+    expect(out).toContain('class="tab-img"');
+    expect(out).toContain('src="https://example.test/app.png"');
+    expect(out).toContain('referrerpolicy="no-referrer"');
+    expect(out).not.toContain("tab-badge");
+  });
+
+  it("没有 iconUrl 的 MCP App 仍退首字 badge（不画空 img）", () => {
+    const out = renderDock({ tabs: [], apps: [withMcp] });
+    expect(out).toContain("lp-glyph");
+    expect(out).not.toContain('class="lp-img"');
+  });
+
+  it("工具启动器卡：g.iconUrl 渲染成 img；没有则仍首字", () => {
+    const withUrl = { ...launcherGroup, iconUrl: "https://example.test/server.png" };
+    const out = renderDock({ tabs: [], apps: [], toolLaunchers: [withUrl] });
+    expect(out).toContain('src="https://example.test/server.png"');
+    expect(out).toContain('referrerpolicy="no-referrer"');
+    const noUrl = renderDock({ tabs: [], apps: [], toolLaunchers: [launcherGroup] });
+    expect(noUrl).not.toContain('class="lp-img"');
+    expect(noUrl).toContain("lp-glyph");
+  });
+});

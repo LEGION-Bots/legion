@@ -26,9 +26,11 @@
     phase: "loading" | "empty" | "error";
     /** app 的显示名（「正在加载 Excalidraw…」用它） */
     name: string;
-    /** 没有 icon 时的降级角标（MCP app 都只有这个 —— 首字） */
+    /** 没有 icon / iconUrl 时的降级角标（MCP app 首字） */
     badge?: string;
     icon?: Component;
+    /** ⭐ 外部 MCP App 的图片图标 URL（没有就退 icon / badge） */
+    iconUrl?: string;
     /** 空态：入口工具名（告诉人让伙伴调哪个） */
     tool?: string;
     /** error：原话（不吞细节） */
@@ -42,7 +44,7 @@
     onHelp?: () => void;
   }
 
-  let { phase, name, badge, icon, tool, message, onHelp }: Props = $props();
+  let { phase, name, badge, icon, iconUrl, tool, message, onHelp }: Props = $props();
 </script>
 
 <div
@@ -59,6 +61,8 @@
       {#if icon}
         {@const Icon = icon}
         <Icon class="size-[22px]" />
+      {:else if iconUrl}
+        <img class="rst-img" src={iconUrl} alt="" referrerpolicy="no-referrer" />
       {:else}
         <span class="rst-glyph">{badge ?? "·"}</span>
       {/if}
@@ -145,6 +149,14 @@
     font-size: 22px;
     font-weight: var(--fw-strong);
     line-height: 1;
+  }
+
+  .rst-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    border-radius: inherit;
   }
 
   .rst-title {

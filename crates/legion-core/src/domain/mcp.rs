@@ -252,6 +252,14 @@ pub struct McpServerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
 
+    /// ⭐ **安装时从 registry 写进 toml 的图标**（兜底用）。
+    ///
+    /// 运行时**优先**用 server 握手自报的 `ServerCapability.icons`；这个只在
+    /// server 没给图标时兜底（例如没有 icons 的官方示例 / 离线也能显示）。
+    /// 类型是 [`Icon`] ⇒ 能进这个字段的地址一定已经过了安全闸。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Icon>,
+
     /// ⭐ **这个 server 要不要注入 dgc 登录凭据**（#1657）。
     ///
     /// 只有 `true` 时 transport 才去全局 BearerSource 槽里现取票、注进
@@ -417,32 +425,43 @@ pub struct Icon {
 }
 
 impl Icon {
-    /// ⭐ **唯一构造入口**：从一个不可信的 JSON 值里读出一个 `Icon`。
-    ///
-    /// 返回 `None` = **这个 icon 不要了**（而不是「给个默认值」）：
-    /// 一个坏 icon 不该让整个 server 连不上，也不该被兜底成一个假图标。
-    pub fn parse(v: &serde_json::Value) -> Option<Self> {
-        let src = v.get("src")?.as_str()?;
+    /// ⭐ **从单个 URL 构造**（安装请求 / toml `icon` 字段）—— 与 [`Self::parse`]
+    /// 共用同一道 [`Self::is_safe_uri`] 闸。不合法返回 `None`（丢弃图标，不拖垮 server）。
+    pub fn parse_src(src: &str) -> Option<Self> {
+        let src = src.trim();
         if !Self::is_safe_uri(src) {
             return None;
         }
         Some(Self {
             src: src.to_string(),
-            mime_type: v
-                .get("mimeType")
-                .and_then(|x| x.as_str())
-                .map(str::to_string),
-            sizes: v
-                .get("sizes")
-                .and_then(|x| x.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            theme: v.get("theme").and_then(|x| x.as_str()).map(str::to_string),
+            mime_type: None,
+            sizes: Vec::new(),
+            theme: None,
         })
+    }
+
+    /// ⭐ **唯一 JSON 构造入口**：从一个不可信的 JSON 值里读出一个 `Icon`。
+    ///
+    /// 返回 `None` = **这个 icon 不要了**（而不是「给个默认值」）：
+    /// 一个坏 icon 不该让整个 server 连不上，也不该被兜底成一个假图标。
+    pub fn parse(v: &serde_json::Value) -> Option<Self> {
+        let src = v.get("src")?.as_str()?;
+        let mut icon = Self::parse_src(src)?;
+        icon.mime_type = v
+            .get("mimeType")
+            .and_then(|x| x.as_str())
+            .map(str::to_string);
+        icon.sizes = v
+            .get("sizes")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        icon.theme = v.get("theme").and_then(|x| x.as_str()).map(str::to_string);
+        Some(icon)
     }
 
     /// 从一段 JSON 数组里读出全部**合法**的 icon（坏的那些静默丢掉，但有计数）。
@@ -1189,6 +1208,7 @@ mod tests {
     #[test]
     fn config_roundtrips_through_json() {
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -1206,6 +1226,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<McpServerConfig>(&s).unwrap(), cfg);
 
         let http = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
