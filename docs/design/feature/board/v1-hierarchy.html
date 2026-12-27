@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · 部门白板 信息层级与控件收敛 v1（#1784）</title>
+<!--
+  稿子：#1784「白板信息层级与控件收敛」（拆自 #1780 第 13–16、20–22 项）。
+  2026-12-27 cet 出稿，等领队 / 煊过目。
+  配色借 app.css 的 token 现值（dark = 默认，light 可切），只作意图记录；落地以真组件为准。
+
+  七个改动（编号对应稿子里的橙色圆点）：
+    ① 三区标题 —— text-sm font-medium（跟正文同号）→ 13px / 600 + 计数（text-3）
+    ② 容器收敛 —— 章程 / 公告 / 帖子 三区同一种容器：圆角 10 + 1px --border-soft + --pane 底 + p-3；
+       区内条目用分隔线（不再一个区里套两种容器）
+    ③ Markdown 正文行宽 —— 无上限 → max 65ch
+    ④ 公告 meta —— 去掉 v2；有效期给「剩 N 天 / 已过期」两态
+    ⑤ 成员条 —— 13 人横溢 → 前 8 个头像 + 「+N」圆片
+    ⑥ 顶栏右栏开关 —— 开着的实心琥珀 → --accent 底（不抢品牌色）；右栏头的 ✕ 去掉（跟顶栏 toggle 重复）
+    ⑦ 字符图标 → lucide（Plus / X 矢量）
+-->
+<style>
+  :root {
+    --bg: #08080a;
+    --sunken: #101015;
+    --pane: #14141a;
+    --pane-2: #1c1c23;
+    --border-soft: #202027;
+    --border: #232329;
+    --border-hi: #3a3a45;
+    --accent: #1c1c23;
+    --text-1: #e6e6ec;
+    --text-2: #a5a5b1;
+    --text-3: #8f8f99;
+    --primary: #f5a524;
+    --primary-fg: #1a1207;
+    --brand-soft: rgba(245, 165, 36, 0.14);
+    --ok: #6fae86;
+    --ok-bg: rgba(111, 174, 134, 0.1);
+    --ok-line: #2b4536;
+    --danger: #f0716a;
+  }
+  body.light {
+    --bg: #f4f4f7;
+    --sunken: #f0f0f3;
+    --pane: #f9f9fb;
+    --pane-2: #ffffff;
+    --border-soft: #ededf0;
+    --border: #e2e2e7;
+    --border-hi: #b8b8c2;
+    --accent: #e9e9ee;
+    --text-1: #16161c;
+    --text-2: #4a4a55;
+    --text-3: #6b6b75;
+    --primary: #9c6400;
+    --primary-fg: #ffffff;
+    --brand-soft: rgba(156, 100, 0, 0.12);
+    --ok: #1e7a44;
+    --ok-bg: rgba(30, 122, 68, 0.09);
+    --ok-line: rgba(30, 122, 68, 0.35);
+    --danger: #c0392b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text-1);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    display: flex; flex-direction: column; align-items: center; padding: 26px 16px 56px;
+  }
+  h1 { font-size: 16px; margin: 0 0 4px; font-weight: 600; }
+  .sub { color: var(--text-3); font-size: 12px; margin-bottom: 16px; text-align: center; max-width: 820px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin-bottom: 18px; }
+  .bar button {
+    border: 1px solid var(--border); background: var(--pane); color: var(--text-2);
+    padding: 5px 11px; border-radius: 7px; font-size: 12px; cursor: pointer;
+  }
+  .bar button.on { border-color: var(--primary); color: var(--primary); }
+  .bar .sep { width: 1px; background: var(--border); margin: 0 4px; }
+
+  .stage { width: 100%; max-width: 1040px; display: flex; gap: 12px; align-items: stretch; }
+  .board {
+    flex: 1; min-width: 0; background: var(--sunken); border: 1px solid var(--border-soft);
+    border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .bhead { display: flex; align-items: center; gap: 8px; }
+  .dept { font-size: 16px; font-weight: 600; }
+  .sp { flex: 1; }
+  .icon-btn {
+    width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px;
+    border: 0; background: transparent; color: var(--text-2);
+  }
+  .icon-btn.on { background: var(--accent); color: var(--text-1); }
+  .icon-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ── 成员条 ── */
+  .mstrip { display: flex; align-items: center; gap: 10px; }
+  .mtrack { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1; overflow: hidden; }
+  .m { width: 52px; flex: 0 0 52px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .av { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; color: #10101a; position: relative; }
+  .m .nm { font-size: 10px; color: var(--text-2); max-width: 52px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; }
+  .morec { width: 32px; height: 32px; border-radius: 50%; border: 1px dashed var(--border-hi); display: grid; place-items: center; font-size: 11px; color: var(--text-2); flex: 0 0 32px; }
+
+  /* ── 三区容器 ── */
+  .block { border: 1px solid var(--border-soft); border-radius: 10px; padding: 12px; background: var(--pane); display: flex; flex-direction: column; gap: 8px; }
+  .sechead { display: flex; align-items: center; gap: 8px; }
+  .sec-title { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; }
+  .count { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+  .sec-meta { font-size: 12px; color: var(--text-3); }
+  .btn { font-size: 12px; padding: 3px 9px; border-radius: 7px; border: 1px solid var(--border); background: transparent; color: var(--text-1); }
+  .btn.pri { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+
+  .md { font-size: 14px; line-height: 1.55; color: var(--text-1); max-width: 65ch; }
+  .md h4 { margin: 10px 0 4px; font-size: 13px; font-weight: 600; color: var(--text-1); }
+  .md p { margin: 0 0 6px; }
+  .md ul { margin: 0 0 6px; padding-left: 18px; }
+  .md code { font-family: "SF Mono", Consolas, monospace; font-size: 12.5px; color: var(--text-2); }
+
+  .row { border-top: 1px solid var(--border-soft); padding-top: 9px; display: flex; flex-direction: column; gap: 4px; }
+  .row:first-of-type { border-top: 0; padding-top: 0; }
+  .row .ttl { font-size: 14px; font-weight: 600; }
+  .meta { font-size: 12px; color: var(--text-3); display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+  .meta .exp { color: var(--danger); }
+
+  .post { border-top: 1px solid var(--border-soft); padding: 6px 4px 4px; display: flex; align-items: center; gap: 8px; }
+  .post:first-of-type { border-top: 0; padding-top: 0; }
+  .post .pt { font-size: 14px; line-height: 1.4; flex: 1; min-width: 0; }
+  .post .meta { font-size: 12px; }
+  .badge { font-size: 10px; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--ok-line); background: var(--ok-bg); color: var(--ok); }
+  .closed .pt { color: var(--text-3); text-decoration: line-through; }
+
+  /* ── 右栏（todo 投射，只看壳） ── */
+  .dock { width: 292px; flex: 0 0 292px; background: var(--sunken); border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .dhead { display: flex; align-items: center; gap: 8px; padding: 2px 4px; }
+  .dhead h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .dgrp { font-size: 12px; color: var(--text-2); padding: 2px 4px; }
+  .ditem { display: flex; gap: 8px; align-items: flex-start; padding: 5px 6px; border-radius: 7px; }
+  .dck { width: 24px; height: 24px; border-radius: 50%; border: 1.8px solid var(--text-3); flex: 0 0 24px; margin-top: -2px; }
+  .ditem .dt { font-size: 13px; line-height: 1.4; }
+
+  /* ── 改动标记 ── */
+  .pin {
+    display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+    background: var(--primary); color: var(--primary-fg); font-size: 10px; font-weight: 700;
+    margin-left: 4px; vertical-align: middle; flex: 0 0 auto;
+  }
+  .stage.before .pin { display: none; }
+
+  /* ══════ 改版前（.stage.before）＝ 现在的样子 ══════ */
+  .stage.before .block { border: 0; border-radius: 0; background: transparent; padding: 0; gap: 8px; }
+  .stage.before .block.charter { border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .stage.before .block.notices .row, .stage.before .block.posts .post { border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
+  .stage.before .block.posts .post { margin-top: 8px; }
+  .stage.before .block.posts .post:first-of-type { margin-top: 0; }
+  .stage.before .sechead .count { display: none; }
+  .stage.before .sec-title { font-size: 14px; font-weight: 500; letter-spacing: 0; }
+  .stage.before .md { max-width: none; }
+  .stage.before .meta .ver { display: inline; }
+  .stage.before .meta .exp { color: var(--text-3); }
+  .stage.before .meta .due { display: inline !important; }
+  .stage.before .meta .never { display: none; }
+  .stage.before .mtrack { flex-wrap: nowrap; }
+  .stage.before .morec { display: none; }
+  .stage.before .icon-btn.on { background: var(--primary); color: var(--primary-fg); }
+  .stage.before .dclose { display: grid; }
+  .stage.before .glyph-plus { display: inline-block; }
+  .stage.before .svg-plus { display: none; }
+
+  .stage.after .m:nth-child(n+9) { display: none; }
+  .stage.after .meta .ver { display: none; }
+  .stage.after .glyph-plus { display: none; }
+  .stage.after .dclose { display: none; }
+  .glyph-plus { display: none; }
+  .svg-plus { display: inline-grid; place-items: center; }
+
+  .legend { width: 100%; max-width: 1040px; margin-top: 22px; display: grid; gap: 10px; }
+  .lg { display: grid; grid-template-columns: 22px 150px 1fr; gap: 10px; align-items: start; border-top: 1px solid var(--border-soft); padding-top: 10px; font-size: 13px; }
+  .lg .n { color: var(--primary); font-weight: 700; font-size: 12px; padding-top: 1px; }
+  .lg .k { color: var(--text-2); }
+  .lg .v b { color: var(--text-1); font-weight: 600; }
+  .lg .v .old { color: var(--text-3); }
+
+  .todo-h { width: 100%; max-width: 1040px; margin: 26px 0 8px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+  .todo-list { width: 100%; max-width: 1040px; margin: 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
+  .todo-list li { margin-bottom: 6px; }
+  .todo-list b { color: var(--text-1); }
+</style>
+</head>
+<body>
+
+<h1>部门白板 · 信息层级与控件收敛（#1784 · v1）</h1>
+<div class="sub">
+  依据 #1780 第 13–16、20–22 项 · 2026-12-27 cet · 可切换「改版后 / 改版前」与「深色 / 浅色」<br>
+  配色取 app.css 的 token 现值；落地以真组件为准。橙色圆点 = 下面图例里的编号。
+</div>
+
+<div class="bar">
+  <button id="b-after" class="on">改版后</button>
+  <button id="b-before">改版前（现状）</button>
+  <span class="sep"></span>
+  <button id="b-dark" class="on">深色</button>
+  <button id="b-light">浅色</button>
+</div>
+
+<div class="stage after" id="stage">
+  <div class="board">
+    <!-- 顶栏 -->
+    <div class="bhead">
+      <span class="dept">研发部</span>
+      <span class="sp"></span>
+      <button class="icon-btn" title="更多"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+      <button class="icon-btn on" title="收起部门待办"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
+      <span class="pin" title="⑥">6</span>
+    </div>
+
+    <!-- 成员条 -->
+    <div class="mstrip">
+      <div class="mtrack">
+        <div class="m"><div class="av" style="background:#7fb6e8">er</div><div class="nm">ER·迹</div></div>
+        <div class="m"><div class="av" style="background:#b9a7f0">ad</div><div class="nm">阿德</div></div>
+        <div class="m"><div class="av" style="background:#f2c66d">ce</div><div class="nm">CET</div></div>
+        <div class="m"><div class="av" style="background:#8fd3b0">te</div><div class="nm">TEN</div></div>
+        <div class="m"><div class="av" style="background:#e8a0a0">sh</div><div class="nm">史官</div></div>
+        <div class="m"><div class="av" style="background:#9fc7f5">pa</div><div class="nm">PAXC</div></div>
+        <div class="m"><div class="av" style="background:#c4c4a0">ru</div><div class="nm">RUSH·暗河</div></div>
+        <div class="m"><div class="av" style="background:#f0bd9a">xi</div><div class="nm">小月</div></div>
+        <div class="m"><div class="av" style="background:#a8d8c0">ya</div><div class="nm">YAN·砚</div></div>
+        <div class="m"><div class="av" style="background:#d9b8e8">zg</div><div class="nm">阿沉</div></div>
+        <div class="m"><div class="av" style="background:#f5d48a">le</div><div class="nm">李维斯</div></div>
+        <div class="m"><div class="av" style="background:#9ecfd8">he</div><div class="nm">HEMO</div></div>
+        <div class="m"><div class="av" style="background:#e0b0c8">bo</div><div class="nm">bonnie</div></div>
+      </div>
+      <span class="morec" title="还有 5 人：YAN·砚 / 阿沉 / 李维斯 / HEMO / bonnie">+5</span>
+      <button class="icon-btn" title="管理成员">
+        <svg viewBox="0 0 24 24" class="svg-plus"><path d="M12 5v14M5 12h14"/></svg>
+        <span class="glyph-plus">＋</span>
+      </button>
+      <span class="pin" title="⑤ ⑦">5·7</span>
+    </div>
+
+    <!-- 章程 -->
+    <section class="block charter">
+      <div class="sechead">
+        <h3 class="sec-title">章程</h3>
+        <span class="sec-meta">v2 · user</span>
+        <span class="sp"></span>
+        <button class="btn">编辑</button>
+        <span class="pin" title="①">1</span>
+      </div>
+      <div class="md">
+        <h4>项目纪律</h4>
+        <p>先读设计稿再动手；改 core 要跑 board 测试；跨模块改动先看该文件族的负责人。</p>
+        <p>LEGION 现在正式进入维护期，往后只修修补补，都是小活。</p>
+        <h4>项目目录</h4>
+        <ul><li><code>C:/Users/kalul/Documents/GitHub/legion</code></li></ul>
+        <h4>分工</h4>
+        <ul>
+          <li>阿沉(zg)：后端 / 工具链</li>
+          <li>小月(xiaoyue)：mail 域 QA</li>
+        </ul>
+        <span class="pin" title="③ 行宽 ≤ 65ch">3</span>
+      </div>
+    </section>
+
+    <!-- 公告 -->
+    <section class="block notices">
+      <div class="sechead">
+        <h3 class="sec-title">公告</h3>
+        <span class="count">2</span>
+        <span class="sp"></span>
+        <button class="btn pri">发公告</button>
+        <span class="pin" title="① ②">1·2</span>
+      </div>
+
+      <article class="row">
+        <div class="ttl">本周目标</div>
+        <div class="meta">
+          <span class="ver">v1 ·</span>
+          <span>user · 12/27 12:37</span>
+          <span class="due never">· 有效期到 01-09（剩 13 天）</span>
+          <span class="exp" style="display:none">有效期已过（12-20）</span>
+          <span class="pin" title="④">4</span>
+        </div>
+        <div class="md"><p>把 P3 前端做完。</p></div>
+      </article>
+
+      <article class="row">
+        <div class="ttl">旧公告：周五前收口</div>
+        <div class="meta">
+          <span class="ver">v1 ·</span>
+          <span>user · 12/14 09:10</span>
+          <span class="exp">有效期已过（12-20）</span>
+        </div>
+        <div class="md"><p>过期的不该还亮着 —— 只把「已过期」这一截染色。</p></div>
+      </article>
+    </section>
+
+    <!-- 帖子 -->
+    <section class="block posts">
+      <div class="sechead">
+        <h3 class="sec-title">帖子</h3>
+        <span class="count">3</span>
+        <span class="sp"></span>
+        <button class="btn">发帖</button>
+        <span class="pin" title="① ②">1·2</span>
+      </div>
+
+      <div class="post">
+        <div class="pt">侧栏组可折叠</div>
+        <div class="meta">agent:adai · 12/27 12:37</div>
+      </div>
+      <div class="post">
+        <div class="pt">把 board 的测试挪到单独的 crate</div>
+        <div class="meta">agent:er · 12/27 12:37</div>
+      </div>
+      <div class="post closed">
+        <div class="pt">给部门待办加一条快通道夹具</div>
+        <span class="badge">已采纳</span>
+        <div class="meta">agent:cet · 12/26 18:02</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 右栏 todo 投射（只看壳） -->
+  <aside class="dock">
+    <div class="dhead">
+      <h3>部门待办</h3>
+      <span class="sp"></span>
+      <button class="icon-btn dclose" title="收起部门待办"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <span class="pin" title="⑥ 去掉（跟顶栏 toggle 重复）">6</span>
+    </div>
+    <div class="dgrp">进行中 1</div>
+    <div class="ditem"><span class="dck"></span><div class="dt">把部门白板右栏的 todo 投射接上</div></div>
+    <div class="dgrp">待办 1</div>
+    <div class="ditem"><span class="dck"></span><div class="dt">给右栏补一条快通道夹具</div></div>
+  </aside>
+</div>
+
+<div class="legend">
+  <div class="lg"><span class="n">1</span><span class="k">三区标题</span><span class="v"><b>13px / 600 + 计数（text-3）</b> · <span class="old">原来 text-sm font-medium（跟正文同号），扫不出三块</span></span></div>
+  <div class="lg"><span class="n">2</span><span class="k">容器收敛</span><span class="v"><b>三区同一种：圆角 10 + 1px --border-soft + --pane 底 + p-3</b>；区内条目用分隔线 · <span class="old">原来章程圆角-lg 卡 / 公告逐条 rounded-md 卡 / 帖子区没容器</span></span></div>
+  <div class="lg"><span class="n">3</span><span class="k">Markdown 行宽</span><span class="v"><b>max-width: 65ch</b> · <span class="old">原来一屏 48+ 汉字，读着眼酸</span></span></div>
+  <div class="lg"><span class="n">4</span><span class="k">公告 meta</span><span class="v"><b>去掉 vN；有效期给两态：</b>「剩 13 天」/「已过期（12-20）」（只染过期那截） · <span class="old">原来 v2 · user · 12-24 19:21 · 有效期到 2027-01-09，没有过期态</span></span></div>
+  <div class="lg"><span class="n">5</span><span class="k">成员条</span><span class="v"><b>前 8 个头像 + 「+N」圆片</b>（title 列全名） · <span class="old">原来 13 人直接横溢被裁掉</span></span></div>
+  <div class="lg"><span class="n">6</span><span class="k">右栏开关</span><span class="v"><b>开着的 toggle 用 --accent 底（不抢品牌色）；右栏头的 ✕ 去掉</b>（跟顶栏 PanelRight 重复，两个关闭入口） · <span class="old">原来开着是实心琥珀，抢眼</span></span></div>
+  <div class="lg"><span class="n">7</span><span class="k">字符图标 → lucide</span><span class="v"><b>Plus / X 矢量</b>：成员条 ＋、章程表单「＋ 添加分工」、CharterDialog 删行 ✕ · <span class="old">原来全都是全角字符</span></span></div>
+</div>
+
+<div class="todo-h">待拍板（3 条，各带我的推荐）</div>
+<ol class="todo-list">
+  <li><b>① 标题档位</b>：A 13px / 600 + 计数（稿子里这版）｜B 14px / 600 不加计数。→ 推荐 <b>A</b>（计数在扫读时有用，且跟待办右栏的「分区 + 数量」一致）。</li>
+  <li><b>⑤ 成员条溢出</b>：A 前 8 人 + 「+N」圆片（稿子里这版）｜B 横滚 + 右端渐隐遮罩。→ 推荐 <b>A</b>（N 一目了然、不靠「知道能滚」；8 个人以内完全不出现）。</li>
+  <li><b>⑥ 关闭入口</b>：A 去掉右栏头 ✕、只留顶栏 toggle（稿子里这版）｜B 反过来，去掉顶栏 toggle。→ 推荐 <b>A</b>（顶栏那颗有 aria-expanded、跟着板面走；窄容器时它也在）。</li>
+</ol>
+
+<script>
+  const stage = document.getElementById('stage');
+  const ba = document.getElementById('b-after'), bb = document.getElementById('b-before');
+  const bd = document.getElementById('b-dark'), bl = document.getElementById('b-light');
+  ba.onclick = () => { stage.className = 'stage after'; ba.classList.add('on'); bb.classList.remove('on'); };
+  bb.onclick = () => { stage.className = 'stage before'; bb.classList.add('on'); ba.classList.remove('on'); };
+  bd.onclick = () => { document.body.classList.remove('light'); bd.classList.add('on'); bl.classList.remove('on'); };
+  bl.onclick = () => { document.body.classList.add('light'); bl.classList.add('on'); bd.classList.remove('on'); };
+</script>
+</body>
+</html>
