@@ -1,0 +1,200 @@
+/**
+ * #1793 ⑤ —— 焦点环「半透明 → 实色」（2026-12-27）。
+ *
+ * ## 锁了什么
+ *
+ * | 项 | 改前 | 改后 |
+ * |---|---|---|
+ * | `ring-ring/50`（`lib/components/ui/` 22 条 + `tailwind.css` 3 条 + `TagInput` 1 条） | 50% alpha，环压在白底实测 **1.69:1** | 实色 `ring-ring` |
+ * | `tailwind.css` 的 bubble `focus-visible:ring-ring/30` | 30% alpha | 实色 |
+ * | `--ring` 浅色 | `oklch(0.65)` #8f8f8f —— 实色后压 `--sunken` 2.84 / `--secondary` 2.97 / `--bg` 2.60 ❌ | `oklch(0.60)` #808080 —— 全层 ≥ 3.17 ✅ |
+ * | `MessagesPanel.svelte` `.card:focus-visible` | `var(--accent-line, var(--border))` → **1.26:1** ❌ | `var(--ring)` |
+ *
+ * ## ⚠️ 为什么是「读 CSS 文本 + 算数」而不是渲染断言
+ *
+ * 同 `todo/contrast-tiers.test.ts`：vitest 没有 DOM 环境，CSS 文件又被 stub 成空串。
+ * 这一层保证「透明度不许偷偷回来 / 档位不许退回去」；**真渲染的对照**
+ * （CDP 真键盘 Tab + 读 computed boxShadow）数字写在 PR 与 `tailwind.css` 注释里。
+ */
+
+import { describe, expect, it } from "vitest";
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在；同 composer-frame.test.ts）
+import { readFileSync, readdirSync, statSync } from "node:fs";
+// @ts-expect-error —— TS2307：同上
+import { join } from "node:path";
+
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+const srcRoot = new URL("../../", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+
+const stripCss = (s: string) =>
+  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/<!--[\s\S]*?-->/g, "");
+
+const tailwind = stripCss(read("../../tailwind.css"));
+const appCss = stripCss(read("../../app.css"));
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    if (name === "node_modules" || name === ".svelte-kit" || name.startsWith(".")) continue;
+    const p = join(dir, name);
+    const st = statSync(p);
+    if (st.isDirectory()) walk(p, out);
+    else if (/\.(svelte|css|ts|js|mjs)$/.test(name) && !/\.test\.ts$/.test(name)) out.push(p);
+  }
+  return out;
+}
+
+// ─────────────────────────────── 颜色算术 ───────────────────────────────
+
+const srgbToLin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+
+/** `#rrggbb` → 相对亮度（0..1） */
+function hexLum(hex: string): number {
+  const h = hex.replace("#", "");
+  const [r, g, b] = [0, 2, 4].map((i) => srgbToLin(parseInt(h.slice(i, i + 2), 16) / 255));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** `oklch(L 0 0)`（无彩灰阶）→ 相对亮度：C=0 时线性 RGB 三分量都等于 L³。 */
+const grayLum = (L: number) => L ** 3;
+
+const contrast = (a: number, b: number) => {
+  const hi = Math.max(a, b);
+  const lo = Math.min(a, b);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+/** 从 tailwind.css 的 `tok: light-dark(oklch(L 0 0), …)` 取浅支的 L；取不到 → null。 */
+function grayTokenL(src: string, tok: string): number | null {
+  const m = new RegExp(`${tok}:\\s*light-dark\\(\\s*oklch\\(([\\d.]+)\\s+0\\s+0\\)`).exec(src);
+  return m ? Number(m[1]) : null;
+}
+
+/** 从 app.css / tailwind.css 的 `tok: light-dark(#浅, #深)` 取一支的 hex。 */
+function hexToken(src: string, tok: string, branch: 0 | 1): string | null {
+  const m = new RegExp(`${tok}:\\s*light-dark\\(([^,]+),\\s*([^)]+)\\)`).exec(src);
+  if (!m) return null;
+  const pick = m[branch + 1].trim();
+  return pick.startsWith("#") ? pick : null;
+}
+
+// ─────────────────────────────── ① 不许有半透明焦点环 ───────────────────────────────
+
+describe("① `ring-ring` 不许带 alpha（半透明焦点环）", () => {
+  const files = walk(srcRoot);
+  const offenders: string[] = [];
+  for (const f of files) {
+    const text = stripCss(readFileSync(f, "utf8"));
+    const m = /ring-ring\/\d+/.exec(text);
+    if (m) offenders.push(`${f.slice(srcRoot.length)} :: ${m[0]}`);
+  }
+
+  it("src 里一处 `ring-ring/NN` 都不剩（注释里提旧值不算 —— 已剥注释）", () => {
+    expect(files.length, "walk 没扫到文件（路径算错了 = 假绿）").toBeGreaterThan(200);
+    expect(offenders).toEqual([]);
+  });
+
+  it("反面对照：曾经有 26 处 —— `focus-visible:ring-ring`（实色）确实在（没被误删成没有环）", () => {
+    const hits = files.filter((f) => f.endsWith(".svelte") && /focus-visible:ring-ring\b/.test(stripCss(readFileSync(f, "utf8"))));
+    expect(hits.length).toBeGreaterThanOrEqual(13);
+    expect(tailwind).toMatch(/focus-visible:ring-ring\b/);
+  });
+});
+
+// ─────────────────────────────── ② token 档位 ───────────────────────────────
+
+describe("② `--ring` 浅色档 = oklch(0.60)（0.65 实色后仍有三层底不达标）", () => {
+  it(":root 的 light-dark 浅支 = 0.60", () => {
+    expect(grayTokenL(tailwind, "--ring")).toBeCloseTo(0.6, 3);
+  });
+
+  it("`[data-theme=\"light\"]` 段同值（不许单边改）", () => {
+    const i = tailwind.indexOf(':root[data-theme="light"]');
+    expect(i, "切不出 light 段").toBeGreaterThan(0);
+    const m = /--ring:\s*oklch\(([\d.]+)\s+0\s+0\)/.exec(tailwind.slice(i));
+    expect(m).not.toBeNull();
+    expect(Number(m![1])).toBeCloseTo(0.6, 3);
+  });
+
+  it("`--sidebar-ring` 跟 `--ring` 走同一档", () => {
+    expect(grayTokenL(tailwind, "--sidebar-ring")).toBeCloseTo(0.6, 3);
+    const i = tailwind.indexOf(':root[data-theme="light"]');
+    const m = /--sidebar-ring:\s*oklch\(([\d.]+)\s+0\s+0\)/.exec(tailwind.slice(i));
+    expect(m, "切不出 light 段的 --sidebar-ring").not.toBeNull();
+    expect(Number(m![1])).toBeCloseTo(0.6, 3);
+  });
+});
+
+// ─────────────────────────────── ③ 算数：≥ 3.0 ───────────────────────────────
+
+describe("③ WCAG 1.4.11：实心焦点环对每一层浅色底都 ≥ 3.0", () => {
+  const ringL = grayTokenL(tailwind, "--ring")!;
+
+  // app.css 里的浅色面（#hex）
+  const appSurfaces: [string, string | null][] = [
+    ["--bg", hexToken(appCss, "--bg", 0)],
+    ["--sunken", hexToken(appCss, "--sunken", 0)],
+    ["--pane", hexToken(appCss, "--pane", 0)],
+    ["--accent", hexToken(appCss, "--accent", 0)],
+  ];
+  // tailwind.css 里的浅色面（oklch 灰阶）
+  const graySurfaces: [string, number | null][] = [
+    ["--card", grayTokenL(tailwind, "--card")],
+    ["--sidebar", grayTokenL(tailwind, "--sidebar")],
+    ["--secondary", grayTokenL(tailwind, "--secondary")],
+  ];
+
+  for (const [name, hex] of appSurfaces) {
+    it(`浅色环 vs ${name}(${hex}) ≥ 3.0`, () => {
+      expect(ringL, "取不到 --ring 浅支").not.toBeNull();
+      expect(hex, `取不到 ${name} —— 正则失配就是假绿`).not.toBeNull();
+      const r = contrast(grayLum(ringL), hexLum(hex!));
+      expect(r, `${name} 上只有 ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(3);
+    });
+  }
+
+  for (const [name, L] of graySurfaces) {
+    it(`浅色环 vs ${name}(L=${L}) ≥ 3.0`, () => {
+      expect(L, `取不到 ${name}`).not.toBeNull();
+      const r = contrast(grayLum(ringL), grayLum(L!));
+      expect(r, `${name} 上只有 ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(3);
+    });
+  }
+
+  it("深色环（0.556）对深色面也 ≥ 3.0", () => {
+    const m = /--ring:\s*light-dark\([^,]+,\s*oklch\(([\d.]+)\s+0\s+0\)/.exec(tailwind);
+    expect(m, "切不出深色支").not.toBeNull();
+    const darkRing = grayLum(Number(m![1]));
+    const darkSurfaces: [string, string | null][] = [
+      ["dark --bg", hexToken(appCss, "--bg", 1)],
+      ["dark --sunken", hexToken(appCss, "--sunken", 1)],
+      ["dark --pane", hexToken(appCss, "--pane", 1)],
+      ["dark --accent", hexToken(appCss, "--accent", 1)],
+    ];
+    for (const [name, hex] of darkSurfaces) {
+      expect(hex, `取不到 ${name}`).not.toBeNull();
+      const r = contrast(darkRing, hexLum(hex!));
+      expect(r, `${name} 上只有 ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+// ─────────────────────────────── ④ 消息卡片的焦点圈 ───────────────────────────────
+
+describe("④ MessagesPanel `.card:focus-visible` 用 --ring（原 --accent-line → --border 只有 1.26:1）", () => {
+  const msgPanel = stripCss(read("../messages/MessagesPanel.svelte"));
+  const rule = (() => {
+    const i = msgPanel.indexOf(".card:focus-visible");
+    if (i === -1) return "";
+    const j = msgPanel.indexOf("}", i);
+    return j === -1 ? "" : msgPanel.slice(i, j);
+  })();
+
+  it("规则存在", () => {
+    expect(rule, "切不出 .card:focus-visible 规则").not.toBe("");
+  });
+
+  it("outline 的颜色是 var(--ring)，不是 --border / --accent-line", () => {
+    expect(rule).toMatch(/outline:\s*2px\s+solid\s+var\(--ring\)/);
+    expect(rule).not.toMatch(/var\(--accent-line/);
+  });
+});

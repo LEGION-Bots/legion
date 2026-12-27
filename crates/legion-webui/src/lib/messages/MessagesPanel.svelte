@@ -481,7 +481,10 @@
     border-color: var(--border);
   }
   .card:focus-visible {
-    outline: 2px solid var(--accent-line, var(--border));
+    /* ⚠️ 原来写的是 `var(--accent-line, var(--border))` —— `--accent-line` 这个 token
+       根本不存在，一路落到 `--border`（#ebebeb 上白底 = **1.26:1**，几乎看不见）。
+       焦点指示器属 WCAG 1.4.11 的非文本对比度，要 ≥ 3.0：用 `--ring`（#808080 / 白 3.95）。 */
+    outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
 

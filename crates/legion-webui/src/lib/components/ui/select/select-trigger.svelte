@@ -24,7 +24,7 @@
 	data-slot="select-trigger"
 	data-size={size}
 	class={cn(
-		"border-input focus-visible:border-ring focus-visible:ring-ring/50 flex h-8 w-fit max-w-full min-w-0 items-center justify-between gap-2 rounded-lg border bg-transparent px-2 py-1 text-sm whitespace-nowrap outline-none transition-colors focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-50 data-[size=sm]:h-7 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 *:data-[slot=select-value]:truncate [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+		"border-input focus-visible:border-ring focus-visible:ring-ring flex h-8 w-fit max-w-full min-w-0 items-center justify-between gap-2 rounded-lg border bg-transparent px-2 py-1 text-sm whitespace-nowrap outline-none transition-colors focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-50 data-[size=sm]:h-7 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 *:data-[slot=select-value]:truncate [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
 		className
 	)}
 	{...restProps}
