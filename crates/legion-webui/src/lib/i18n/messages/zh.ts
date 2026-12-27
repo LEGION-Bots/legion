@@ -3523,7 +3523,7 @@ export const zh = {
     memberSearchEmpty: "没有匹配的伙伴",
     memberElsewhere: (name: string) => `已在 ${name}`,
     leadNeedMember: "先加入部门才能设为领队",
-    /** 成员条溢出的「+N」圆片（#1784）：aria-label 列全名 */
+    /** 成员条溢出的「+N」圆片（#1784）：`memberMore` 做 aria-label，`memberMoreHint` 做 title（多那句「点开编辑部门」） */
     memberMore: (n: number, names: string) => `还有 ${n} 人：${names}`,
     memberMoreHint: (n: number, names: string) => `还有 ${n} 人：${names}（点开编辑部门）`,
     repliesEmpty: "还没有回复",

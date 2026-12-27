@@ -7,12 +7,15 @@ import {
   DEFAULT_CHARTER_TITLE,
   elsewhereMap,
   emptyCharterForm,
+  MEMBER_STRIP_MAX_VISIBLE,
+  nameListSeparator,
   parseCharter,
   parseDuty,
   proposeTone,
   resolveDuties,
   stripCharterMarker,
   validUntilState,
+  visibleMembers,
 } from "./model";
 
 describe("章程 markdown 往返", () => {
@@ -315,5 +318,36 @@ describe("canDecide —— 只有待拍板的普通帖能拍（#1783）", () => 
     expect(canDecide({ kind: "notice", state: "open" })).toBe(false);
     expect(canDecide({ kind: "charter", state: "open" })).toBe(false);
     expect(canDecide({ kind: "reply", state: "open" })).toBe(false);
+  });
+});
+
+describe("visibleMembers —— 成员条前 8 + 其余（#1784）", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `a${i + 1}`);
+
+  it("8 人以内：全露出，hidden 为空（+N 圆片不出现）", () => {
+    expect(MEMBER_STRIP_MAX_VISIBLE).toBe(8);
+    expect(visibleMembers(ids(0))).toEqual({ shown: [], hidden: [] });
+    expect(visibleMembers(ids(5))).toEqual({ shown: ids(5), hidden: [] });
+    expect(visibleMembers(ids(8))).toEqual({ shown: ids(8), hidden: [] });
+  });
+
+  it("超过 8 人：前 8 个露出，其余进 hidden（+N 的 N = hidden.length）", () => {
+    const r = visibleMembers(ids(13));
+    expect(r.shown).toEqual(ids(8));
+    expect(r.hidden).toEqual(["a9", "a10", "a11", "a12", "a13"]);
+    expect(r.hidden.length).toBe(5);
+  });
+
+  it("max 可传：不传就是 8", () => {
+    expect(visibleMembers(ids(4), 2)).toEqual({ shown: ["a1", "a2"], hidden: ["a3", "a4"] });
+  });
+});
+
+describe("nameListSeparator —— +N 圆片列名字的分隔符按语言走（#1784）", () => {
+  it("zh ⇒ 顿号；en ⇒ 逗号 + 空格（en 界面不能出现「、」）", () => {
+    expect(nameListSeparator("zh")).toBe("、");
+    expect(nameListSeparator("en")).toBe(", ");
+    expect(nameListSeparator("ZH-cn")).toBe("、");
+    expect(["a", "b"].join(nameListSeparator("en"))).toBe("a, b");
   });
 });

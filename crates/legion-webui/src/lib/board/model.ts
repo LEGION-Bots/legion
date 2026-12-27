@@ -449,6 +449,9 @@ export function fmtShortTime(raw: string): string {
  * | 等于今天 | `today` |
  * | 晚于今天 | `left`（带 N）|
  * | 认不出来（空 / 坏串）| `none` |
+ *
+ * ⚠️ 上面的正则**只管形状**（`YYYY-MM-DD`）：`2026-13-45` 这类会被 `new Date` 归一成
+ *    合法日（2027-02-14）算出个态来，不是 `none`。合法性归后端校验，这里不重做。
  */
 export type ValidUntilState =
   | { kind: "none" }
@@ -499,4 +502,26 @@ export function elsewhereMap(
  */
 export function canDecide(post: { kind: PostKind; state: PostState }): boolean {
   return post.kind === "propose" && post.state === "open";
+}
+
+/** 成员头像条最多直接露几个人（超出的折进 `+N` 圆片；#1784） */
+export const MEMBER_STRIP_MAX_VISIBLE = 8;
+
+/**
+ * 成员条切分（#1784）：前 `max` 个直接露、其余折成 `+N`。
+ * 纯函数 —— 组件里只管渲染，`8 人以内不出现 +N` 这条边界由这里的单测钉住。
+ */
+export function visibleMembers(
+  members: string[],
+  max = MEMBER_STRIP_MAX_VISIBLE,
+): { shown: string[]; hidden: string[] } {
+  return { shown: members.slice(0, max), hidden: members.slice(max) };
+}
+
+/**
+ * 名字列表的分隔符（按当前语言）：中文顿号、英文逗号 + 空格。
+ * 写死 `"、"` 的话 en 界面会出现 `5 more: A、B`。
+ */
+export function nameListSeparator(locale: string): string {
+  return locale.toLowerCase().startsWith("zh") ? "、" : ", ";
 }

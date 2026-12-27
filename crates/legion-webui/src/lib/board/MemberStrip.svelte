@@ -11,14 +11,11 @@
    * - `+N` 不是只有 `title`：有 `aria-label`（列全名）并**可点** → 打开「编辑部门」（跟 `＋` 同一个入口 `onEdit`）
    * - 原来那颗 `＋` 全角字符 → lucide `Plus`
    */
-  import { t } from "$lib/i18n/index.svelte";
+  import { getLocale, t } from "$lib/i18n/index.svelte";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Crown, Plus } from "@lucide/svelte";
-  import type { RosterEntry } from "./model";
-
-  /** 头像条最多直接露出几个人（超出的折进 `+N`） */
-  const MAX_VISIBLE = 8;
+  import { nameListSeparator, visibleMembers, type RosterEntry } from "./model";
 
   let {
     members,
@@ -39,10 +36,12 @@
     return roster.find((r) => r.id === id) ?? { id, label: id };
   }
 
-  const shown = $derived(members.slice(0, MAX_VISIBLE));
-  const hidden = $derived(members.slice(MAX_VISIBLE));
+  // 切分（前 8 / 其余）在 model.visibleMembers 里，8 人以内不出现 +N 由那里的单测钉住
+  const split = $derived(visibleMembers(members));
+  const shown = $derived(split.shown);
+  const hidden = $derived(split.hidden);
   /** 被折起来的那些人的名字（aria-label / title 里列全） */
-  const hiddenNames = $derived(hidden.map((id) => entryOf(id).label).join("、"));
+  const hiddenNames = $derived(hidden.map((id) => entryOf(id).label).join(nameListSeparator(getLocale())));
 </script>
 
 <div class="flex items-center gap-2" data-testid="board-members">
@@ -79,7 +78,7 @@
     <Button
       variant="outline"
       class="text-muted-foreground size-8 shrink-0 rounded-full p-0 text-xs font-normal"
-      aria-label={f.memberMoreHint(hidden.length, hiddenNames)}
+      aria-label={f.memberMore(hidden.length, hiddenNames)}
       title={f.memberMoreHint(hidden.length, hiddenNames)}
       onclick={onEdit}
       data-testid="board-members-more">{`+${hidden.length}`}</Button
