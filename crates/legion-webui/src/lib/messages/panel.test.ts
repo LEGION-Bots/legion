@@ -156,11 +156,21 @@ describe("「你的消息」全文弹窗 —— 点卡片按 id 取全文（#146
     expect(p).toContain("t().messages.detailError(detailError)");
   });
 
-  it("卡片键盘可达：role=button + tabindex + Enter/Space（同 TodoPanel 的卡片写法）", () => {
+  it("#1793 nested-interactive：卡不再 role=button / tabindex（改盖满卡的 ghost Button；「前往」是兄弟不是子孙）", () => {
     const p = stripComments(panel());
-    expect(p).toContain('role="button"');
-    expect(p).toContain("tabindex={0}");
-    expect(p).toContain("cardKeydown(e, m)");
+    expect(p, "卡里还套着「前往」Button —— 外层再挂 role=button 就是 nested-interactive").not.toContain(
+      'role="button"',
+    );
+    expect(p).not.toContain("tabindex={0}");
+    expect(p, "role=button 的键盘补丁 cardKeydown 应该跟着删掉").not.toContain("cardKeydown");
+    // 整卡可点 = 一颗盖满卡的 Button（Enter/Space 是 <button> 原生行为）
+    expect(p).toContain('data-testid="message-card-open"');
+    expect(p, "overlay Button 要自己 pointer-events:auto（.card 是 none，pointer-events 是继承属性）").toMatch(
+      /class="pointer-events-auto absolute inset-0 h-auto w-auto/,
+    );
+    // 「前往」按钮要自己收回指针事件 + 压在上面（.card 是 pointer-events:none）
+    expect(p).toMatch(/class="pointer-events-auto relative"/);
+    expect(p).toMatch(/\.card \{[\s\S]*?pointer-events:\s*none/);
   });
 });
 

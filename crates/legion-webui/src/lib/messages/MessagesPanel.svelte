@@ -136,14 +136,6 @@
     }
   }
 
-  /** Enter / Space 等于点击（role="button" 的键盘语义）—— 里层按钮自己处理，不接管。 */
-  function cardKeydown(e: KeyboardEvent, m: DisplayMessage): void {
-    if (e.target !== e.currentTarget) return;
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    void openDetail(m);
-  }
-
   /** RFC3339 UTC → 本地短日期时间。坏串不抛，原样显示（事实优先）。 */
   function fmtTime(raw: string): string {
     const d = new Date(raw);
@@ -172,19 +164,26 @@
 </script>
 
 {#snippet card(m: DisplayMessage)}
-  <!-- ⭐ 点整张卡 = 看全文（#1467 后续）—— 里层「前往」按钮要 stopPropagation -->
-  <div
-    class="card"
-    class:fresh={m.isNew}
-    role="button"
-    tabindex={0}
-    title={t().messages.viewFull}
-    onclick={(e) => {
-      e.currentTarget.focus();
-      void openDetail(m);
-    }}
-    onkeydown={(e) => cardKeydown(e, m)}
-  >
+  <!--
+    ⭐ 点整张卡 = 看全文（#1467 后续）。
+    ⚠️ #1793 nested-interactive：卡片本身不再挂 role="button" + tabindex —— 每张卡里还有一颗
+       「前往 →」Button，套进去就是 nested-interactive（axe 实测 5 张卡全中）。
+       整卡可点改成**一颗盖满卡片的 ghost Button**（`.cfoot` 里的「前往」是它的**兄弟**不是子孙）：
+       `.card` pointer-events:none 让点击落到 overlay 上；「前往」自己 pointer-events:auto + relative
+       才能压在 overlay 上面接住点击。
+  -->
+  <div class="card" class:fresh={m.isNew}>
+    <Button
+      variant="ghost"
+      class="pointer-events-auto absolute inset-0 h-auto w-auto rounded-[var(--r-sm)] p-0 hover:bg-transparent"
+      aria-label={m.subject}
+      title={t().messages.viewFull}
+      data-testid="message-card-open"
+      onclick={(e) => {
+        e.currentTarget.focus();
+        void openDetail(m);
+      }}
+    ></Button>
     <div class="chead">
       <span class="dot" style={`background: hsl(${hue(m)} 55% 55%)`}></span>
       <span class="who" title={m.from}>{sender(m)}</span>
@@ -201,6 +200,7 @@
         <Button
           variant="ghost"
           size="sm"
+          class="pointer-events-auto relative"
           title={t().messages.gotoChat}
           onclick={(e) => {
             e.stopPropagation();
@@ -380,6 +380,10 @@
     /* token-exempt: 10px 内边距无精确 token（sp-2=8 / sp-3=12 都会改外观） */
     padding: 10px var(--sp-3);
     background: var(--sunken, transparent);
+    position: relative; /* 盖满卡的 overlay Button 的锚点（#1793 nested-interactive） */
+    /* ⚠️ 卡片自己不吃指针事件（#1793 nested-interactive）：点击落到那块 overlay Button；
+       「前往」按钮 pointer-events:auto + relative 压在上面；.card:hover 仍生效（hover 的是后代） */
+    pointer-events: none;
   }
   /* 新消息卡片左侧竖条（纯展示只读标记，见 platform-module-dev §1.6） */
   .card.fresh {
@@ -473,20 +477,16 @@
     margin-top: var(--sp-2);
   }
 
-  /* ⭐ 卡片可点（看全文）—— 鼠标手感；focus 圈让键盘用户能看见自己在哪张卡上 */
+  /* ⭐ 卡片可点（看全文）—— 鼠标手感 */
   .card {
     cursor: pointer;
   }
   .card:hover {
     border-color: var(--border);
   }
-  .card:focus-visible {
-    /* ⚠️ 原来写的是 `var(--accent-line, var(--border))` —— `--accent-line` 这个 token
-       根本不存在，一路落到 `--border`（#ebebeb 上白底 = **1.26:1**，几乎看不见）。
-       焦点指示器属 WCAG 1.4.11 的非文本对比度，要 ≥ 3.0：用 `--ring`（#808080 / 白 3.95）。 */
-    outline: 2px solid var(--ring);
-    outline-offset: 2px;
-  }
+  /* ⚠️ 这里原来有一条 `.card:focus-visible { outline: 2px solid var(--ring) }`（#1793 ⑤ 改的）。
+     #1793 nested-interactive 之后卡本身不再可聚焦（focus 落在那颗盖满卡的 Button 上）——
+     焦点环改由 Button 自己的 `focus-visible:ring-ring`（2px）画，那条规则已死，删。 */
 
   /* 全文弹窗：头部那一行元信息 + 正文容器 */
   .dmeta {

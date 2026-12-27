@@ -1968,8 +1968,10 @@
               而 completedAt / approvedAt 全都还在 —— 一次误触就把做好了的东西扔回待办。
 
               ⚠️ 退回改走抽屉里的「打回」（要写理由、留笔记、回 doing）。
-              ⚠️ 两层守门：这里不 stopPropagation（**done 时点圈 = 点行 = 打开详情**，
-                 用户不会点了「什么都没发生」），store 的 markDone 也自己守一道。
+              ⚠️ 两层守门：done 时点圈 = 打开详情（**不放行 markDone**，用户不会点了「什么都没发生」），
+                 store 的 markDone 也自己守一道。
+              ⚠️ 2026-12-27（#1793 nested-interactive）：整行可点改成 `.row` 里盖满的 Button 之后，
+                 圈不再靠冒泡「落到行上」—— done 时在这里直接 openItem；圈自己 stopPropagation。
             -->
             <button
               class="ck"
@@ -1977,10 +1979,13 @@
               class:doing={item.status === "doing"}
               class:cancelled={item.status === "cancelled"}
               onclick={(e) => {
-                // done 是终态：不放行、也不拦冒泡 —— 让这一下变成「打开详情」，
-                // 用户想看怎么退回就在那里看得到「打回」。
-                if (item.status === "done") return;
                 e.stopPropagation();
+                // done 是终态：点圈 = 打开详情（同 BoardTodoPane），
+                // 用户想看怎么退回就在那里看得到「打回」。
+                if (item.status === "done") {
+                  todoStore.openItem(item);
+                  return;
+                }
                 void todoStore.markDone(item);
               }}
               aria-label={item.status === "done"
@@ -2074,12 +2079,14 @@
               ⭐ 打星（2026-10-21 补）—— 后端一直支持，缺的一直是**入口**。
               默认透明，hover 行才显（不占视觉位置）；已打星时常亮。
               ⚠️ `focus-visible` 也要亮 —— 键盘用户没有 hover。
+              ⚠️ `pointer-events-auto` 不能省：`.row` 自己 pointer-events:none（让点击落到那颗盖满的
+                 Button 上），星标不显式收回就点不中（#1793 nested-interactive）。
             -->
             <Button
               variant="ghost"
               size="icon-xs"
               class={cn(
-                "absolute top-[10px] right-[19px] size-[22px] p-0 text-muted-foreground opacity-0 transition-opacity",
+                "pointer-events-auto absolute top-[10px] right-[19px] size-[22px] p-0 text-muted-foreground opacity-0 transition-opacity",
                 "group-hover/row:opacity-100 focus-visible:opacity-100",
                 "hover:bg-accent hover:text-primary",
                 item.starred && "text-primary opacity-100",
@@ -2223,28 +2230,29 @@
                           实测（792×516 视口）：卡片 clientHeight 38 / scrollHeight 91。 -->
                   <ContextMenu.Root>
                     <ContextMenu.Trigger class="contents">
-                      <Card.Root
-                        size="sm"
-                        role="button"
-                        tabindex={0}
-                        class="shrink-0 cursor-pointer overflow-hidden p-0"
-                        onclick={(e) => {
-                          e.currentTarget.focus();
-                          todoStore.openItem(item);
-                        }}
-                        onkeydown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            todoStore.openItem(item);
-                          }
-                        }}
-                      >
+                      <Card.Root size="sm" class="shrink-0 cursor-pointer overflow-hidden p-0">
                         <!--
                           ⚠️ 外层 `Card` 只是**容器**（那张浮起的纸）；行内容跟列表视图共用
                              `todoRowBody`。`p-0` 把 Card 自己的 padding 让给 `.row`，
                              这样两种形态的行内边距 / hover 底 / 星标锚点只有一份。
+
+                          ⚠️ 2026-12-27（#1793 nested-interactive）：不再给 Card.Root 挂 role="button" +
+                             tabindex —— 行里还有 `.ck` 和星标两颗真 button，套在 role=button 里
+                             就被 axe 判 nested-interactive（实测看板 12 张卡片全中）。整卡可点改成
+                             **一颗盖满行的 ghost Button**（在 `.row` 里、内容 pointer-events 透过去）；
+                             `ring-inset` 是因为 Card 的 overflow-hidden 会把画在外侧的焦点环裁掉。
                         -->
                         <div class="row group/row" class:cur={todoStore.openedItem?.id === item.id}>
+                          <Button
+                            variant="ghost"
+                            class="pointer-events-auto absolute inset-0 h-auto w-auto rounded-[var(--r-item)] p-0 ring-inset hover:bg-transparent"
+                            aria-label={item.content}
+                            data-testid="todo-card-open"
+                            onclick={(e) => {
+                              e.currentTarget.focus();
+                              todoStore.openItem(item);
+                            }}
+                          ></Button>
                           {@render todoRowBody(item)}
                         </div>
                       </Card.Root>
@@ -2306,29 +2314,28 @@
               {#each grp.items as item (item.id)}
                 <!--
                   ⭐ 点整行 = 打开详情抽屉（v13）。
-                  ⚠️ 圆圈和星标要 `stopPropagation` —— 不然点勾选会把抽屉也打开。
+                  ⚠️ 圆圈和星标自己 stopPropagation —— 不然点勾选会把抽屉也打开。
+                  ⚠️ 2026-12-27（#1793 nested-interactive）：行不再挂 role="button" + tabindex
+                     —— 里面 `.ck` / 星标都是真 button，套进去就是 nested-interactive（axe 实测
+                     列表 9 行全中）。整行可点改成**一颗盖满行的 ghost Button**（第一个孩子，
+                     内容 pointer-events 透过去）；`.row` 的 pointer-events:none 让点击落到它身上，
+                     `ring-inset` 让焦点环不被 `.cbody` 的 overflow 裁掉（原来 outline 也是 -2px 内画）。
                 -->
                 <ContextMenu.Root>
                   <ContextMenu.Trigger class="contents">
-                    <div
-                      class="row group/row"
-                      class:cur={todoStore.openedItem?.id === item.id}
-                      role="button"
-                      tabindex="0"
-                      onclick={(e) => {
-                        // ⚠️ 先手动聚焦这一行 —— **鼠标点 div 不会自动聚焦**
-                        //    （只有 button/a 会）。不聚焦的话抽屉关闭时无从"还焦点"，
-                        //    焦点会掉到 body，键盘用户就迷路了。
-                        e.currentTarget.focus();
-                        todoStore.openItem(item);
-                      }}
-                      onkeydown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
+                    <div class="row group/row" class:cur={todoStore.openedItem?.id === item.id}>
+                      <Button
+                        variant="ghost"
+                        class="pointer-events-auto absolute inset-0 h-auto w-auto rounded-[var(--r-item)] p-0 ring-inset hover:bg-transparent"
+                        aria-label={item.content}
+                        data-testid="todo-row-open"
+                        onclick={(e) => {
+                          // ⚠️ 先手动聚焦这颗按钮 —— Safari / macOS 点按钮不自动聚焦。
+                          //    不聚焦的话抽屉关闭时无从"还焦点"，焦点会掉到 body，键盘用户就迷路了。
+                          e.currentTarget.focus();
                           todoStore.openItem(item);
-                        }
-                      }}
-                    >
+                        }}
+                      ></Button>
                       <!--
                         ⭐ 圆圈四态（v12）—— **状态不用文字**，圆圈自己说。
                         「进行中」= 琥珀弧 + 缺口 + 慢转（弧的静态差异才是主信号，
@@ -3040,6 +3047,9 @@
     border-radius: var(--r-item);
     border: 1px solid transparent;
     cursor: pointer; /* 点整行 = 打开详情（v13） */
+    /* ⚠️ #1793 nested-interactive：行本身不吃指针事件 —— 点击落到那颗盖满行的 overlay Button；
+       `.ck` / 星标各自 pointer-events:auto 收回。`.row:hover` 仍生效（hover 的是后代） */
+    pointer-events: none;
   }
 
   /* 当前打开的那一行 —— 抽屉关掉回来还能认出"刚才看的是这条" */
@@ -3048,10 +3058,8 @@
     border-color: var(--border);
   }
 
-  .row:focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: -2px;
-  }
+  /* ⚠️ 焦点环不画在 `.row` 自己身上（它已不可聚焦）—— 改由盖满行的 Button 的
+     `focus-visible:ring-ring`（`ring-inset`）提供。 */
 
   .row:hover {
     background: var(--accent);
@@ -3071,6 +3079,7 @@
     position: relative; /* ⭐ .ck.doing::before / 圆环 ::after 的 absolute 锚点 */
     isolation: isolate; /* ⭐ 圈住层叠上下文 —— ::after 靠 z-index:-1 退到文字后面，
                            还得待在行底色前面（不然 .row:hover 的底色把圆环盖了） */
+    pointer-events: auto; /* ⚠️ .row 是 none（#1793 nested-interactive），圈自己收回 */
     width: 24px;
     height: 24px;
     flex: 0 0 24px;
