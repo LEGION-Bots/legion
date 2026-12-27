@@ -85,26 +85,31 @@
   const groups = $derived(groupForListView(todoStore.items));
 
   /**
-   * 行里那颗圈子的状态配色 —— 照 TodoPanel `.ck` 的四态（pending/doing/done/cancelled）。
-   * ⚠️ 「进行中」不在这里给颜色：它是**一圈带缺口的琥珀弧 + 慢转**（见文件尾 `<style>` 的
-   *    `.bd-ck.doing`，照 TodoPanel `.ck.doing` 搬过来的）—— 光一个整圈橙边看不出「它在跑」。
+   * 勾选圈的状态 → 圆环的 tailwind 类（#1793 白板落点，照 TodoPanel `.ck`）。
+   *
+   * ⚠️ 圆环画在 Button 里的 `<span>` 上（不是给 Button 自己挂 scoped 类）：Svelte 的
+   *    scoped `<style>` 只给本模板里的元素加 hash 类 —— `<Button>` 渲染出来的根元素拿不到。
+   *    命中区 24×24（WCAG 2.5.8 底线）就是那颗 Button（`icon-xs` = 24）；圆环 17×17 画在上面的 span 里
+   *    （`inset-[3.5px]`）；圆环颜色 `--text-3`（5.01 / 5.73）—— `--border-hi` 只有 1.73 / 1.69:1，
+   *    非文本对比要 3:1。
    */
-  function ckClass(item: TodoItem): string {
-    if (item.status === "done")
-      return "border-[color:var(--ok)] bg-[color:var(--ok)] text-[color:var(--pane)] hover:bg-[color:var(--ok)]";
-    if (item.status === "doing") return "";
-    if (item.status === "cancelled")
-      return "border-[color:var(--border)] bg-[var(--sunken)] text-[color:var(--text-5)]";
-    return "border-[color:var(--border-hi)] text-transparent hover:border-[color:var(--primary)] hover:bg-[var(--brand-soft)]";
+  function ringClass(item: TodoItem): string {
+    if (item.status === "done") return "border-[color:var(--ok)] bg-[color:var(--ok)]";
+    if (item.status === "doing") return "border-transparent";
+    if (item.status === "cancelled") return "border-[color:var(--border)] bg-[var(--sunken)]";
+    return "border-[color:var(--text-3)] bg-transparent group-hover:border-[color:var(--primary)] group-hover:bg-[var(--brand-soft)]";
   }
 
-  /** 标题淡淡淡 —— 照 TodoPanel `.rt` 的规则：done 淡（approved 才划线）、cancelled 更淡 + 划线 */
+  /**
+   * 标题淡淡淡 —— 照 TodoPanel `.rt` 的规则：done 淡（approved 才划线）、cancelled 更淡 + 划线。
+   * ⚠️ 已结案一律 `--text-3`（#1793：`--text-4` / `--text-5` 只有 3.25 / 2.24:1，对不上 4.5:1）。
+   */
   function titleClass(item: TodoItem): string {
     if (item.status === "done")
       return isApproved(item)
-        ? "text-[color:var(--text-4)] line-through"
-        : "text-[color:var(--text-4)]";
-    if (item.status === "cancelled") return "text-[color:var(--text-5)] line-through";
+        ? "text-[color:var(--text-3)] line-through"
+        : "text-[color:var(--text-3)]";
+    if (item.status === "cancelled") return "text-[color:var(--text-3)] line-through";
     return "";
   }
 
@@ -192,56 +197,63 @@
                 {@const assignee = assigneeText(item)}
                 {@const due = dueLabel(item.dueAt, nowMs, td.due)}
                 <div
-                  class="hover:bg-accent flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5"
+                  class="hover:bg-accent group relative flex items-start gap-2 rounded-md px-2 py-1.5"
                   class:bg-accent={todoStore.openedItem?.id === item.id}
-                  role="button"
-                  tabindex="0"
                   data-testid="board-todo-row"
-                  onclick={(e) => {
-                    // ⚠️ 先手动聚焦这一行（鼠标点 div 不会自动聚焦）—— 抽屉关闭时要还焦点
-                    e.currentTarget.focus();
-                    todoStore.openItem(item);
-                  }}
-                  onkeydown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      todoStore.openItem(item);
-                    }
-                  }}
                 >
+                  <!--
+                    整行可点 = 一颗盖满行的真按钮（Button 基元；内容 pointer-events-none 透过去）。
+                    ⚠️ 不再给外层 div 挂 role="button" + tabindex —— 里面那颗勾选圈也是 Button，
+                    套在 role=button 里就是 nested-interactive（axe 会报）。
+                  -->
+                  <Button
+                    variant="ghost"
+                    class="absolute inset-0 h-auto w-auto rounded-md p-0 hover:bg-transparent"
+                    aria-label={item.content}
+                    data-testid="board-todo-open"
+                    onclick={() => todoStore.openItem(item)}
+                  ></Button>
                   <!--
                     ⚠️ 「进行中」的转圈用**自己的子元素**（`span.bd-spinner`）而不是给 Button 挂
                       `::before` —— Svelte 的 scoped `<style>` 只给本组件模板里的元素加 hash 类，
-                      `<Button>` 渲染出来的根元素拿不到，`.bd-ck.doing::before` 会静默不生效
-                      （实测 computed animation-name = none）。
+                      `<Button>` 渲染出来的根元素拿不到（实测 computed animation-name = none）。
+                    ⚠️ 圆环也是同一个原因画在 Button 里的 `span` 上（`inset-[3.5px]`），
+                      span 在 DOM 里排在图标前面 ⇒ ✓ / − 自然盖在圆环上面，不用 z-index。
+                    ⚠️ Button = 24×24 命中区（`icon-xs`）；原 16×16 会被 axe 判 target-size。
                   -->
                   <Button
                     variant="ghost"
                     size="icon-xs"
-                    class={cn(
-                      "mt-0.5 size-4 shrink-0 rounded-full border p-0",
-                      item.status === "doing" ? "relative border-transparent" : ckClass(item),
-                    )}
+                    class="group relative size-6 shrink-0 rounded-full p-0 hover:bg-transparent"
                     aria-label={item.status === "done"
                       ? td.actions.doneLocked(item.content)
                       : td.actions.markDone(item.content)}
                     onclick={(e) => {
-                      // done 是终态：不放行、也不拦冒泡 —— 让这一下变成「打开详情」（同 TodoPanel）
-                      if (item.status === "done") return;
                       e.stopPropagation();
+                      // done 是终态：点圈 = 打开详情（同 TodoPanel）
+                      if (item.status === "done") {
+                        todoStore.openItem(item);
+                        return;
+                      }
                       void todoStore.markDone(item);
                     }}
                   >
+                    <span
+                      aria-hidden="true"
+                      class={cn(
+                        "pointer-events-none absolute inset-[3.5px] rounded-full border-[1.5px] transition-colors",
+                        ringClass(item),
+                      )}
+                    ></span>
                     {#if item.status === "doing"}
                       <span class="bd-spinner" aria-hidden="true"></span>
                     {:else if item.status === "done"}
-                      <Check class="size-3" />
+                      <Check class="relative size-3 text-[color:var(--pane)]" />
                     {:else if item.status === "cancelled"}
-                      <Minus class="size-3" />
+                      <Minus class="relative size-3 text-[color:var(--text-3)]" />
                     {/if}
                   </Button>
-                  <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div class="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
                     <span class={cn("line-clamp-2 text-sm", titleClass(item))}>{item.content}</span>
                     {#if assignee !== null || due || item.notes.length > 0}
                       <div class="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
@@ -331,10 +343,11 @@
    *    把原来那颗「整圈橙边」换成「灰底圈 + 上下各一段橙弧」（只在 doing 时露）。
    * ⚠️ 2.4s 不是 0.7s（同 TodoPanel）：快转像「加载中」，慢转才是「还在做，不用等」。
    * ⚠️ reduced-motion 时停转 —— 弧的缺口自己就够表达状态。
+   * ⚠️ `inset: 2px`（命中区 24 → 转圈 20×20）—— 跟改前（16 圈外扑 2px）同尺寸。
    */
   .bd-spinner {
     position: absolute;
-    inset: -2px;
+    inset: 2px;
     border-radius: 50%;
     border: 2px solid var(--border);
     border-top-color: var(--primary);

@@ -9,6 +9,7 @@ import {
   parseDuty,
   proposeTone,
   resolveDuties,
+  stripCharterMarker,
 } from "./model";
 
 describe("章程 markdown 往返", () => {
@@ -214,10 +215,47 @@ describe("章程 markdown 往返", () => {
 });
 
 describe("proposeTone —— 列表行的视觉档（照待办抽屉）", () => {
-  it("open 默认；accepted = 淡+划线+绿 Badge；rejected / withdrawn = 更淡+划线、不戴 Badge", () => {
+  it("open 默认；accepted / rejected / withdrawn 的档位（已结案都是 closed）", () => {
     expect(proposeTone("open")).toBe("open");
     expect(proposeTone("accepted")).toBe("accepted");
     expect(proposeTone("rejected")).toBe("closed");
     expect(proposeTone("withdrawn")).toBe("closed");
+  });
+});
+
+describe("stripCharterMarker —— 阅读态抹掉 `<! 表单生成>`（#1789）", () => {
+  it("带标记的章程：标记那一行消失，前后空行收成一行，其余内容一字不改", () => {
+    const body = [
+      `## 项目纪律`,
+      "",
+      "先读设计稿再动手",
+      "",
+      CHARTER_FORM_MARKER,
+      "",
+      `## 项目目录`,
+      "",
+      "- `C:/repo`",
+    ].join("\n");
+    const out = stripCharterMarker(body);
+    expect(out).not.toContain(CHARTER_FORM_MARKER);
+    expect(out).toBe(["## 项目纪律", "", "先读设计稿再动手", "", "## 项目目录", "", "- `C:/repo`"].join("\n"));
+  });
+
+  it("没有标记（纯纪律的旧版）⇒ 原样返回（不动一个字符）", () => {
+    const body = "## 项目纪律\n\n只有纪律\n";
+    expect(stripCharterMarker(body)).toBe(body);
+  });
+
+  it("表单拼出来的 markdown：阅读态看不到标记，但 parseCharter 读原文仍在（往返不变）", () => {
+    const form = {
+      ...emptyCharterForm(),
+      discipline: "- 先读设计稿再动手",
+      projectPaths: ["C:/repo"],
+    };
+    const md = charterToMarkdown(form);
+    expect(md).toContain(CHARTER_FORM_MARKER);
+    expect(stripCharterMarker(md)).not.toContain(CHARTER_FORM_MARKER);
+    // 原文往返不受 strip 影响
+    expect(parseCharter(md).projectPaths).toEqual(["C:/repo"]);
   });
 });

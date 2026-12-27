@@ -53,12 +53,16 @@
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import * as Item from "$lib/components/ui/item/index.js";
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
+  import * as Alert from "$lib/components/ui/alert/index.js";
+  import * as Empty from "$lib/components/ui/empty/index.js";
+  import { Skeleton } from "$lib/components/ui/skeleton/index.js";
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
-  import { MoreHorizontal, PanelRight, Pencil, Trash2 } from "@lucide/svelte";
+  import { MoreHorizontal, PanelRight, Pencil, Trash2, CircleAlert, Megaphone, MessageSquare, ScrollText } from "@lucide/svelte";
   import {
     fmtShortTime,
     proposeTone,
+    stripCharterMarker,
     versionLabel,
     type BoardPost,
     type RosterEntry,
@@ -359,10 +363,18 @@
   {/snippet}
 
   {#if boardStore.boardLoading && !board}
-    <div class="text-muted-foreground p-4 text-sm">{f.loading}</div>
+    <!-- 加载态：Skeleton（#1789） -->
+    <div class="flex flex-col gap-2 p-4" data-testid="board-loading" aria-busy="true">
+      <Skeleton class="h-4 w-32" />
+      <Skeleton class="h-4 w-56" />
+      <Skeleton class="h-4 w-40" />
+    </div>
   {:else if boardStore.boardError && !board}
-    <div class="text-destructive p-4 text-sm" role="alert">
-      {f.loadFailed(boardStore.boardError)}
+    <div class="p-4">
+      <Alert.Root variant="destructive" data-testid="board-load-error">
+        <CircleAlert />
+        <Alert.Description>{f.loadFailed(boardStore.boardError)}</Alert.Description>
+      </Alert.Root>
     </div>
   {:else if board}
     {@const b = board}
@@ -414,9 +426,15 @@
           {/if}
         </div>
         {#if b.charters[0]}
-          <MarkdownBody source={b.charters[0].body} />
+          <!-- 阅读态把 `<! 表单生成>` 分割标记剔掉（#1789）；存储里的原文不动 -->
+          <MarkdownBody source={stripCharterMarker(b.charters[0].body)} />
         {:else}
-          <p class="text-muted-foreground text-sm">{f.charterEmpty}</p>
+          <Empty.Root class="p-4" data-testid="board-charter-empty">
+            <Empty.Header>
+              <Empty.Media variant="icon"><ScrollText /></Empty.Media>
+              <Empty.Title>{f.charterEmpty}</Empty.Title>
+            </Empty.Header>
+          </Empty.Root>
         {/if}
       </section>
 
@@ -430,7 +448,12 @@
           </Button>
         </div>
         {#if b.notices.length === 0}
-          <p class="text-muted-foreground text-sm">{f.noticesEmpty}</p>
+          <Empty.Root class="p-4" data-testid="board-notices-empty">
+            <Empty.Header>
+              <Empty.Media variant="icon"><Megaphone /></Empty.Media>
+              <Empty.Title>{f.noticesEmpty}</Empty.Title>
+            </Empty.Header>
+          </Empty.Root>
         {:else}
           <div class="flex flex-col gap-2">
             {#each b.notices as n (n.id)}
@@ -474,55 +497,67 @@
           </Button>
         </div>
         {#if b.proposes.length === 0}
-          <p class="text-muted-foreground text-sm">{f.proposesEmpty}</p>
+          <Empty.Root class="p-4" data-testid="board-posts-empty">
+            <Empty.Header>
+              <Empty.Media variant="icon"><MessageSquare /></Empty.Media>
+              <Empty.Title>{f.proposesEmpty}</Empty.Title>
+            </Empty.Header>
+          </Empty.Root>
         {:else}
           <div class="flex flex-col gap-2">
             {#each b.proposes as p (p.id)}
               {@const tone = proposeTone(p.state)}
               <Item.Root
                 variant="outline"
-                role="button"
-                tabindex={0}
-                class="group relative cursor-pointer items-center"
+                class="group relative items-center"
                 data-testid="board-post-row"
-                onclick={() => (detail = p)}
-                onkeydown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    detail = p;
-                  }
-                }}
               >
-                <Item.Content>
+                <!--
+                  整行可点 = 一颗盖满整行的真 <button>（在内容下面，内容 pointer-events-none 透过去）。
+                  ⚠️ 不再给 Item.Root 挂 role="button" + tabindex —— 那会把里面的「删除」按钮
+                  套进一个 role=button 里（#1793 的 nested-interactive；axe 会报）。
+                  ⚠️ 也别改回「标题 Button + after:inset-0 铺满整行」：Button 基线的
+                  active:translate-y-px 会给它建新的包含块 ⇒ ::after 缩回按钮自身 ⇒
+                  mouseup 落到 item-content ⇒ 点条目没反应（煊 2026-12-24 报）。
+                -->
+                <Button
+                  variant="ghost"
+                  class="absolute inset-0 h-auto w-auto rounded-lg p-0 hover:bg-transparent"
+                  aria-label={p.title}
+                  data-testid="board-post-open"
+                  onclick={() => (detail = p)}
+                ></Button>
+                <Item.Content class="pointer-events-none relative">
                   <Item.Title class="line-clamp-2">
-                    <!-- 整行可点：点击落在 Item.Root 自己身上（role=button + tabindex）。
-                         ⚠️ 别改回「标题 Button + after:inset-0 铺满整行」—— 那条链会在按下时失效：
-                            Button 基线的 `active:translate-y-px` 给按钮建了新的包含块，
-                            ::after 从整行缩回按钮自身 ⇒ mouseup 落到 item-content ⇒ click 传不到按钮
-                            （煊 2026-12-24 报：只有标题能点开，点条目没反应） -->
                     <span
-                      class="inline {tone === 'accepted'
-                        ? 'text-[color:var(--text-4)] line-through'
-                        : tone === 'closed'
-                          ? 'text-[color:var(--text-5)] line-through'
-                          : ''}"
+                      class="inline {tone === 'open' ? '' : 'text-[color:var(--text-3)] line-through'}"
                       data-testid="board-post">{p.title}</span
                     >
-                    {#if tone === "accepted"}
+                    <!-- 已结案都给文字 Badge（不只已采纳）；文字色抬 --text-3（#1793 —— --text-4/5 对不上 4.5:1） -->
+                    {#if p.state === "accepted"}
                       <Badge
                         variant="secondary"
                         class="h-auto shrink-0 rounded-sm border-[color:var(--ok-line)] bg-[var(--ok-bg)] px-[7px] py-px font-normal text-[length:var(--fs-label)] text-[color:var(--ok)]"
                         >{f.stateAccepted}</Badge
                       >
+                    {:else if p.state === "rejected"}
+                      <Badge
+                        variant="outline"
+                        class="text-muted-foreground h-auto shrink-0 rounded-sm px-[7px] py-px font-normal text-[length:var(--fs-label)]"
+                        >{f.stateRejected}</Badge
+                      >
+                    {:else if p.state === "withdrawn"}
+                      <Badge
+                        variant="outline"
+                        class="text-muted-foreground h-auto shrink-0 rounded-sm px-[7px] py-px font-normal text-[length:var(--fs-label)]"
+                        >{f.stateWithdrawn}</Badge
+                      >
                     {/if}
                   </Item.Title>
                   <Item.Description
-                    class="text-xs {tone === 'accepted'
-                      ? 'text-[color:var(--text-4)] line-through'
-                      : tone === 'closed'
-                        ? 'text-[color:var(--text-5)] line-through'
-                        : ''}"
+                    class="text-xs {tone === 'open'
+                      ? ''
+                      : 'text-[color:var(--text-3)] line-through'}"
                   >
                     {authorText(p)} · {fmtShortTime(p.createdAt)}
                   </Item.Description>
@@ -531,10 +566,7 @@
                   {@render actionIcon(
                     f.proposeDelete,
                     "board-post-delete",
-                    (e) => {
-                      e.stopPropagation();
-                      askRemovePropose(p);
-                    },
+                    () => askRemovePropose(p),
                     true,
                   )}
                 </Item.Actions>
