@@ -11,9 +11,6 @@
   "src/lib/components/dock/CastApp.svelte": 1,
   "src/lib/mcp/views/HubView.svelte": 1,
   "src/lib/mcp/views/InstalledView.svelte": 2,
-  "src/lib/records/DayPicker.svelte": 3,
-  "src/lib/records/RecordsDialog.svelte": 18,
-  "src/lib/records/ToolCallDrawer.svelte": 1,
-  "src/lib/records/TurnDrawer.svelte": 1,
+  "src/lib/records/RecordsDialog.svelte": 3,
   "src/lib/todo/TodoPanel.svelte": 1
 }

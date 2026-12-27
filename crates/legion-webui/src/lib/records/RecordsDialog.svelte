@@ -27,24 +27,65 @@
    *
    * ⇒ 两个 tab **各自查询各自的**，谁不依赖谁。
    * 详情抽屉用的是 `agentGetTurn` / `agentGetToolCall`（**都已经存在**），不涉及跳转。
+   *
+   * ## 壳与控件走 shadcn（#1807）
+   *
+   * | 原来 | 现在 |
+   * |---|---|
+   * | `.rd-scrim` + `.rd-dialog`（手写 `role=dialog` / 焦点 / Esc） | `Dialog.Root / Content / Header / Title` |
+   * | `.rd-tabs` / `.rd-tab`（手写 `role=tablist`） | `Tabs`（`line` 变体） |
+   * | `.rd-searchbox` + 自绘放大镜 | `InputGroup` |
+   * | `DayPicker.svelte`（自绘月历，123 行 style） | `Popover` + `Calendar`（`isDateUnavailable` 管置灰） |
+   * | `.rd-seg` 四段 | `ToggleGroup` |
+   * | `.rd-nameinput` | `Input` |
+   * | `.rd-more` | `Button` |
+   * | `.rd-empty` / `.rd-loading` / `.rd-error` | `Empty` / `Skeleton` / 文字 |
+   * | `TurnDrawer` / `ToolCallDrawer` 自绘抽屉 | `Sheet` |
+   *
+   * ⚠️ **行版式没换**：`rd-daylabel` / `rd-mrow` / `rd-trow` … 那套 scoped CSS 还在
+   * —— shadcn 没有「行」的对应件，重排是视觉决定（不在这一单）。
+   *
+   * ⚠️ 日历的「哪些天有记录」：`daysWithRecords === undefined` ⇒ **全部可点**
+   * （不知道 ≠ 没有，见 `date.ts` 的 `isDayUnavailable`）。
    */
   import { ipc } from "$lib/ipc";
   import type { ToolCallBrief, TurnBrief } from "$lib/ipc/contract";
-  import { t } from "$lib/i18n/index.svelte";
+  import { getLocale, t } from "$lib/i18n/index.svelte";
+  import { CalendarDate, parseDate, type DateValue } from "@internationalized/date";
   import {
+    dayKeyOf,
     dayRangeUtc,
     fmtDay,
     fmtDuration,
     groupByDay,
+    isDayUnavailable,
     localDayKey,
     localTime,
     SLOW_MS,
     tzOffsetMinutes,
   } from "./date";
-  import DayPicker from "./DayPicker.svelte";
-  import ToolCallDrawer from "./ToolCallDrawer.svelte";
   import TurnDrawer from "./TurnDrawer.svelte";
+  import ToolCallDrawer from "./ToolCallDrawer.svelte";
   import { CHAT_PAGE_SIZE, hasMoreChatPage, nextChatCursor } from "./paging";
+  import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import * as Tabs from "$lib/components/ui/tabs/index.js";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import * as Popover from "$lib/components/ui/popover/index.js";
+  import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import * as Empty from "$lib/components/ui/empty/index.js";
+  import { Calendar } from "$lib/components/ui/calendar/index.js";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import { Skeleton } from "$lib/components/ui/skeleton/index.js";
+  import CalendarIcon from "@lucide/svelte/icons/calendar";
+  import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+  import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
+  import CircleHelpIcon from "@lucide/svelte/icons/circle-help";
+  import CircleXIcon from "@lucide/svelte/icons/circle-x";
+  import SearchIcon from "@lucide/svelte/icons/search";
+  import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
+  import XIcon from "@lucide/svelte/icons/x";
 
   let { agentId, agentName, onClose }: {
     agentId: string;
@@ -55,11 +96,15 @@
   type Tab = "chat" | "tool";
   let tab = $state<Tab>("chat");
 
+  /** `Dialog.Root` 恒开：父组件用 `{#if recordsOpen}` 挂载，关 = 卸载。 */
+  let open = $state(true);
+
   // ── 共用：日期筛选（默认不选 —— 煊定） ──
   let selDay = $state<string | undefined>(undefined);
   let showPicker = $state(false);
   let daysWithRecords = $state<ReadonlySet<string> | undefined>(undefined);
-  let pickerMonth = $state(currentMonth());
+  /** Calendar 的视图月（`bind:placeholder`）—— 翻月就重新拉那个月的 active days */
+  let calMonth = $state<DateValue>(todayDate());
 
   // ── 聊天记录 ──
   let chatQ = $state("");
@@ -81,16 +126,11 @@
   let toolCursor = $state<number | undefined>(undefined);
   let openedToolSeq = $state<number | null>(null);
 
-  let rootEl = $state<HTMLDivElement | null>(null);
-  let returnFocusTo: HTMLElement | null = null;
+  /** 加载骨架条数（固定六条，够填满一屏的视觉节奏） */
+  const SKELETON_ROWS = [0, 1, 2, 3, 4, 5];
 
-  $effect(() => {
-    returnFocusTo = document.activeElement as HTMLElement | null;
-    rootEl?.focus();
-    return () => {
-      queueMicrotask(() => returnFocusTo?.focus?.());
-    };
-  });
+  /** Calendar 的当前值：`selDay`（`"2026-10-28"`）→ `CalendarDate` */
+  const calValue = $derived(selDay ? parseDate(selDay) : undefined);
 
   // ⭐ 日期范围：把「本地某一天」换成 UTC 闭区间
   const range = $derived(selDay ? dayRangeUtc(selDay) : undefined);
@@ -115,7 +155,7 @@
 
   // ── 加载：哪些天有记录（日历置灰用） ──
   $effect(() => {
-    void loadActiveDays(pickerMonth.year, pickerMonth.month);
+    void loadActiveDays(calMonth.year, calMonth.month);
   });
 
   async function loadChat(q: string, r: { from: string; to: string } | undefined) {
@@ -238,12 +278,25 @@
   function pickDay(key: string) {
     selDay = key;
     showPicker = false;
-    const [y, m] = key.split("-").map(Number);
-    pickerMonth = { year: y, month: m };
+    calMonth = parseDate(key);
   }
 
   function clearDay() {
     selDay = undefined;
+  }
+
+  /** Calendar 的 `isDateUnavailable`：没记录的日子置灰不可点；还不知道 ⇒ 全部可点 */
+  function dateUnavailable(date: DateValue): boolean {
+    return isDayUnavailable(dayKeyOf(date), daysWithRecords);
+  }
+
+  function onCalendarPick(v: DateValue | undefined) {
+    if (!v) return;
+    pickDay(dayKeyOf(v));
+  }
+
+  function onToolOkChange(v: string) {
+    toolOk = v === "" || v === "all" ? "" : (v as "succeeded" | "failed" | "pending");
   }
 
   function switchTab(next: Tab) {
@@ -252,28 +305,9 @@
     showPicker = false;
   }
 
-  function onKeydown(e: KeyboardEvent) {
-    if (e.key !== "Escape") return;
-    // ⚠️ 有抽屉先关抽屉（抽屉是「更上一层」）
-    if (openedTurnId !== null) {
-      openedTurnId = null;
-      return;
-    }
-    if (openedToolSeq !== null) {
-      openedToolSeq = null;
-      return;
-    }
-    if (showPicker) {
-      showPicker = false;
-      return;
-    }
-    e.preventDefault();
-    onClose();
-  }
-
-  function currentMonth(): { year: number; month: number } {
+  function todayDate(): CalendarDate {
     const n = new Date();
-    return { year: n.getFullYear(), month: n.getMonth() + 1 };
+    return new CalendarDate(n.getFullYear(), n.getMonth() + 1, n.getDate());
   }
 
   // ── 派生：分组 ──
@@ -288,627 +322,312 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+{#snippet dayFilter()}
+  {#if selDay}
+    <Badge variant="secondary" class="gap-1 font-normal">
+      {fmtDay(selDay, t().records.dateShort)}
+      <button
+        type="button"
+        class="hover:text-foreground cursor-pointer"
+        onclick={clearDay}
+        aria-label={t().records.clearDay}
+      >
+        <XIcon class="size-3" />
+      </button>
+    </Badge>
+  {:else}
+    <Popover.Root bind:open={showPicker}>
+      <Popover.Trigger>
+        {#snippet child({ props })}
+          <Button
+            {...props}
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t().records.pickDay}
+            title={t().records.pickDay}
+          >
+            <CalendarIcon />
+          </Button>
+        {/snippet}
+      </Popover.Trigger>
+      <Popover.Content class="w-auto p-0" align="start">
+        <Calendar
+          type="single"
+          value={calValue}
+          bind:placeholder={calMonth}
+          locale={getLocale()}
+          weekStartsOn={1}
+          calendarLabel={t().records.pickDay}
+          isDateUnavailable={dateUnavailable}
+          onValueChange={onCalendarPick}
+        />
+        <p class="text-muted-foreground border-border border-t px-3 py-2 text-center text-xs">
+          {t().records.oneDayOnly}
+        </p>
+      </Popover.Content>
+    </Popover.Root>
+  {/if}
+{/snippet}
 
-<div class="rd-scrim" onclick={onClose} role="presentation"></div>
+<Dialog.Root bind:open onOpenChange={(v) => !v && onClose()}>
+  <Dialog.Content
+    class="flex h-[720px] max-h-[calc(100vh-40px)] w-[760px] max-w-[calc(100vw-40px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[760px]"
+    data-testid="records-dialog"
+  >
+    <Dialog.Header class="flex-row items-center gap-2 px-4 pt-3 pb-2 pr-12">
+      <Dialog.Title>{t().records.title}</Dialog.Title>
+      <Dialog.Description class="font-mono text-xs">{agentName}</Dialog.Description>
+    </Dialog.Header>
 
-<div
-  class="rd-dialog"
-  role="dialog"
-  aria-modal="true"
-  aria-label={t().records.title}
-  tabindex="-1"
-  bind:this={rootEl}
-  data-testid="records-dialog"
->
-  <div class="rd-head">
-    <h2 class="rd-title">{t().records.title}</h2>
-    <span class="rd-who">{agentName}</span>
-    <span class="rd-spacer"></span>
-    <button type="button" class="rd-icon" onclick={onClose} aria-label={t().records.close}>
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M4.2 4.2 L11.8 11.8 M11.8 4.2 L4.2 11.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-      </svg>
-    </button>
-  </div>
+    <Tabs.Root value={tab} onValueChange={(v) => switchTab(v as Tab)} class="min-h-0 flex-1 gap-0">
+      <Tabs.List
+        variant="line"
+        class="border-border w-full justify-start rounded-none border-b px-4"
+      >
+        <Tabs.Trigger value="chat" class="flex-none px-2.5" data-tab="chat">
+          {t().records.tabChat}
+          <Badge variant="secondary" class="font-mono">{chatItems.length}</Badge>
+        </Tabs.Trigger>
+        <Tabs.Trigger value="tool" class="flex-none px-2.5" data-tab="tool">
+          {t().records.tabTool}
+          <Badge variant="secondary" class="font-mono">{okCounts.all}</Badge>
+        </Tabs.Trigger>
+      </Tabs.List>
 
-  <div class="rd-tabs" role="tablist">
-    <button
-      type="button"
-      class="rd-tab"
-      class:on={tab === "chat"}
-      role="tab"
-      aria-selected={tab === "chat"}
-      data-tab="chat"
-      onclick={() => switchTab("chat")}
-    >
-      {t().records.tabChat}
-      <span class="rd-count">{chatItems.length}</span>
-    </button>
-    <button
-      type="button"
-      class="rd-tab"
-      class:on={tab === "tool"}
-      role="tab"
-      aria-selected={tab === "tool"}
-      data-tab="tool"
-      onclick={() => switchTab("tool")}
-    >
-      {t().records.tabTool}
-      <span class="rd-count">{okCounts.all}</span>
-    </button>
-  </div>
+      <div class="px-4 pt-3 pb-2">
+        {#if tab === "chat"}
+          <InputGroup.Root>
+            <InputGroup.Addon align="inline-start" class="gap-1">
+              <SearchIcon />
+              {@render dayFilter()}
+            </InputGroup.Addon>
+            <InputGroup.Input
+              bind:value={chatQ}
+              placeholder={t().records.searchChat}
+              aria-label={t().records.searchChat}
+            />
+          </InputGroup.Root>
+        {:else}
+          <InputGroup.Root>
+            <InputGroup.Addon align="inline-start" class="gap-1">
+              <SearchIcon />
+              {@render dayFilter()}
+            </InputGroup.Addon>
+            <InputGroup.Input
+              bind:value={toolQ}
+              placeholder={t().records.searchTool}
+              aria-label={t().records.searchTool}
+            />
+          </InputGroup.Root>
+        {/if}
+      </div>
 
-  <div class="rd-filters">
-    <div class="rd-searchrow">
       {#if tab === "chat"}
-        <div class="rd-searchbox">
-          <svg class="rd-mag" viewBox="0 0 16 16" aria-hidden="true">
-            <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5" />
-            <path d="M10.3 10.3 L13.6 13.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
-          {#if selDay}
-            <span class="rd-chip">
-              <svg class="rd-cal" viewBox="0 0 16 16" aria-hidden="true">
-                <rect x="2.2" y="3.4" width="11.6" height="10.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" />
-                <path d="M2.2 6.6 H13.8" stroke="currentColor" stroke-width="1.4" />
-              </svg>
-              <span>{fmtDay(selDay, t().records.dateShort)}</span>
-              <button type="button" onclick={clearDay} aria-label={t().records.clearDay}>
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M4.2 4.2 L11.8 11.8 M11.8 4.2 L4.2 11.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-                </svg>
-              </button>
-            </span>
-          {:else}
-            <button type="button" class="rd-calbtn" onclick={() => (showPicker = !showPicker)} title={t().records.pickDay}>
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <rect x="2.2" y="3.4" width="11.6" height="10.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" />
-                <path d="M2.2 6.6 H13.8" stroke="currentColor" stroke-width="1.4" />
-                <path d="M5.4 2.2 V4.4 M10.6 2.2 V4.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-              </svg>
-            </button>
-          {/if}
-          <input bind:value={chatQ} placeholder={t().records.searchChat} aria-label={t().records.searchChat} />
+        <div class="flex items-center gap-2 px-4 pt-2">
+          <span class="text-muted-foreground text-xs">{t().records.chatHint}</span>
         </div>
       {:else}
-        <div class="rd-searchbox">
-          <svg class="rd-mag" viewBox="0 0 16 16" aria-hidden="true">
-            <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5" />
-            <path d="M10.3 10.3 L13.6 13.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
-          {#if selDay}
-            <span class="rd-chip">
-              <svg class="rd-cal" viewBox="0 0 16 16" aria-hidden="true">
-                <rect x="2.2" y="3.4" width="11.6" height="10.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" />
-                <path d="M2.2 6.6 H13.8" stroke="currentColor" stroke-width="1.4" />
-              </svg>
-              <span>{fmtDay(selDay, t().records.dateShort)}</span>
-              <button type="button" onclick={clearDay} aria-label={t().records.clearDay}>
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M4.2 4.2 L11.8 11.8 M11.8 4.2 L4.2 11.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-                </svg>
-              </button>
-            </span>
-          {:else}
-            <button type="button" class="rd-calbtn" onclick={() => (showPicker = !showPicker)} title={t().records.pickDay}>
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <rect x="2.2" y="3.4" width="11.6" height="10.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4" />
-                <path d="M2.2 6.6 H13.8" stroke="currentColor" stroke-width="1.4" />
-                <path d="M5.4 2.2 V4.4 M10.6 2.2 V4.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-              </svg>
-            </button>
-          {/if}
-          <input bind:value={toolQ} placeholder={t().records.searchTool} aria-label={t().records.searchTool} />
-        </div>
-      {/if}
-
-      {#if showPicker}
-        <DayPicker
-          value={selDay}
-          {daysWithRecords}
-          month={pickerMonth}
-          onPick={pickDay}
-          onClose={() => (showPicker = false)}
-        />
-      {/if}
-    </div>
-
-    {#if tab === "chat"}
-      <div class="rd-statusrow">
-        <span class="rd-hint">{t().records.chatHint}</span>
-      </div>
-    {:else}
-      <div class="rd-statusrow">
-        <button
-          type="button"
-          class="rd-seg"
-          class:on={toolOk === ""}
-          onclick={() => (toolOk = "")}
-        >
-          {t().records.all} <span class="rd-n">{okCounts.all}</span>
-        </button>
-        <button
-          type="button"
-          class="rd-seg ok"
-          class:on={toolOk === "succeeded"}
-          onclick={() => (toolOk = "succeeded")}
-        >
-          {t().records.succeeded} <span class="rd-n">{okCounts.succeeded}</span>
-        </button>
-        <button
-          type="button"
-          class="rd-seg bad"
-          class:on={toolOk === "failed"}
-          onclick={() => (toolOk = "failed")}
-        >
-          {t().records.failed} <span class="rd-n">{okCounts.failed}</span>
-        </button>
-        <button
-          type="button"
-          class="rd-seg pend"
-          class:on={toolOk === "pending"}
-          onclick={() => (toolOk = "pending")}
-        >
-          {t().records.pending} <span class="rd-n">{okCounts.pending}</span>
-        </button>
-        <span class="rd-spacer"></span>
-        <input
-          class="rd-nameinput"
-          bind:value={toolName}
-          placeholder={t().records.toolNameFilter}
-          aria-label={t().records.toolNameFilter}
-        />
-      </div>
-    {/if}
-  </div>
-
-  <div class="rd-list">
-    {#if tab === "chat"}
-      {#if chatError}
-        <!-- ⚠️ 失败要如实说，不能显示成「没有记录」 -->
-        <div class="rd-error">{t().records.loadFailed}{chatError}</div>
-      {:else if chatLoading && chatItems.length === 0}
-        <div class="rd-loading">{t().records.loading}</div>
-      {:else if chatItems.length === 0}
-        <div class="rd-empty">
-          <p class="rd-empty-t1">{t().records.emptyChat}</p>
-          <p class="rd-empty-t2">{t().records.emptyHint}</p>
-        </div>
-      {:else}
-        {#each chatGroups as g (g.day)}
-          <div class="rd-daylabel">{fmtDay(g.day, t().records.dateFull)}</div>
-          {#each g.items as r (r.id)}
-            <button
-              type="button"
-              class="rd-mrow"
-              data-turn-id={r.id}
-              onclick={() => (openedTurnId = r.id)}
+        <div class="flex flex-wrap items-center gap-2 px-4 pt-2">
+          <ToggleGroup.Root
+            type="single"
+            value={toolOk === "" ? "all" : toolOk}
+            onValueChange={onToolOkChange}
+            variant="outline"
+            size="sm"
+            spacing={2}
+            class="rounded-none"
+          >
+            <ToggleGroup.Item value="all">
+              {t().records.all}
+              <span class="font-mono text-xs opacity-70">{okCounts.all}</span>
+            </ToggleGroup.Item>
+            <ToggleGroup.Item
+              value="succeeded"
+              class="data-[state=on]:border-[color:var(--ok-line)] data-[state=on]:bg-[var(--ok-bg)] data-[state=on]:text-[color:var(--ok)]"
             >
-              <span class="rd-time">{localTime(r.startedAt)}</span>
-              <span class="rd-body">
-                <span class="rd-ask">
-                  {#if r.endReason}
-                    <svg class="rd-warn" viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="M8 2.4 L14.2 13.2 H1.8 Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
-                      <path d="M8 6.2 V9.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                    </svg>
-                  {/if}
-                  {r.firstUser}
-                </span>
-                {#if r.lastReply}
-                  <!-- ⚠️ 全文给进去，让 CSS 截（text-overflow: ellipsis）。
-                       后端不截、前端也不截 —— 拉宽窗口自动多显示，复制出来是全文。 -->
-                  <span class="rd-reply">{r.lastReply}</span>
-                {/if}
-              </span>
-              <span class="rd-count2">{r.messageCount}</span>
-              <svg class="rd-chev" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M6 3.6 L10.4 8 L6 12.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </button>
-          {/each}
-        {/each}
-        {#if chatHasMore}
-          <button type="button" class="rd-more" onclick={loadMoreChat}>{t().records.loadMore}</button>
-        {/if}
-      {/if}
-    {:else}
-      {#if toolError}
-        <div class="rd-error">{t().records.loadFailed}{toolError}</div>
-      {:else if toolLoading && toolItems.length === 0}
-        <div class="rd-loading">{t().records.loading}</div>
-      {:else if toolItems.length === 0}
-        <div class="rd-empty">
-          <p class="rd-empty-t1">{t().records.emptyTool}</p>
-          {#if toolStatus}
-            <!-- ⭐ 态势：让用户分得清「真的只有几条」和「筛条件太窄」 -->
-            <p class="rd-empty-t2">
-              {t().records.scanned.replace("{n}", String(toolStatus.scanned))}
-            </p>
-          {/if}
-        </div>
-      {:else}
-        {#each toolGroups as g (g.day)}
-          <div class="rd-daylabel">{fmtDay(g.day, t().records.dateFull)}</div>
-          {#each g.items as r (r.seq)}
-            <button
-              type="button"
-              class="rd-trow"
-              class:is-failed={r.ok === false}
-              data-tool-seq={r.seq}
-              onclick={() => (openedToolSeq = r.seq)}
+              {t().records.succeeded}
+              <span class="font-mono text-xs opacity-70">{okCounts.succeeded}</span>
+            </ToggleGroup.Item>
+            <ToggleGroup.Item
+              value="failed"
+              class="data-[state=on]:border-[color:var(--danger-line)] data-[state=on]:bg-[var(--danger-bg)] data-[state=on]:text-[color:var(--danger)]"
             >
-              <span class="rd-time">{localTime(r.startedAt)}</span>
-              <span class="rd-tname" data-tool={r.name}>{r.name}</span>
-              <span class="rd-ok" data-ok={r.ok === true ? "1" : r.ok === false ? "0" : "n"}>
-                {#if r.ok === true}
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M3.2 8.6 L6.4 11.8 L12.8 4.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
-                  </svg>
-                {:else if r.ok === false}
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M4.4 4.4 L11.6 11.6 M11.6 4.4 L4.4 11.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
-                  </svg>
-                {:else}
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4" />
-                    <path d="M6.3 6.2a1.8 1.8 0 1 1 2.2 1.8c-.4.15-.5.5-.5.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-                    <circle cx="8" cy="11.4" r=".85" fill="currentColor" />
-                  </svg>
-                {/if}
-              </span>
-              <span class="rd-dur" class:slow={(r.elapsedMs ?? 0) >= SLOW_MS}>
-                {fmtDuration(r.elapsedMs)}
-              </span>
-              <span class="rd-args">
-                {r.argsPreview}{#if r.argsPreview.length < r.argsSize - 4}<span class="rd-ellip">…</span>{/if}
-                {#if r.detail}<span class="rd-detail">{r.detail}</span>{/if}
-              </span>
-              <svg class="rd-chev" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M6 3.6 L10.4 8 L6 12.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </button>
-          {/each}
-        {/each}
-        {#if toolStatus?.hasMore}
-          <button type="button" class="rd-more" onclick={loadMoreTools}>{t().records.loadMore}</button>
-        {/if}
+              {t().records.failed}
+              <span class="font-mono text-xs opacity-70">{okCounts.failed}</span>
+            </ToggleGroup.Item>
+            <ToggleGroup.Item
+              value="pending"
+              class="data-[state=on]:border-[color:var(--info-line)] data-[state=on]:bg-[var(--info-bg)] data-[state=on]:text-[color:var(--info)]"
+            >
+              {t().records.pending}
+              <span class="font-mono text-xs opacity-70">{okCounts.pending}</span>
+            </ToggleGroup.Item>
+          </ToggleGroup.Root>
+          <span class="flex-1"></span>
+          <Input
+            class="h-7 w-[130px] text-xs"
+            bind:value={toolName}
+            placeholder={t().records.toolNameFilter}
+            aria-label={t().records.toolNameFilter}
+          />
+        </div>
       {/if}
-    {/if}
-  </div>
 
-  <div class="rd-foot">
-    {#if tab === "chat"}
-      <span>{t().records.showing.replace("{n}", String(chatItems.length))}</span>
-    {:else if toolStatus}
-      <span>
-        {t().records.showingOf
-          .replace("{m}", String(toolItems.length))
-          .replace("{n}", String(toolStatus.matched))
-          .replace("{s}", String(toolStatus.scanned))}
-      </span>
-    {/if}
-  </div>
+      <div class="border-border min-h-0 flex-1 overflow-y-auto border-t overscroll-contain">
+        {#if tab === "chat"}
+          {#if chatError}
+            <!-- ⚠️ 失败要如实说，不能显示成「没有记录」 -->
+            <div class="text-destructive px-4 py-5 text-center text-xs">
+              {t().records.loadFailed}{chatError}
+            </div>
+          {:else if chatLoading && chatItems.length === 0}
+            <div class="flex flex-col gap-2 p-3">
+              {#each SKELETON_ROWS as i (i)}
+                <Skeleton class="h-9 w-full" />
+              {/each}
+            </div>
+          {:else if chatItems.length === 0}
+            <Empty.Root class="py-10">
+              <Empty.Header>
+                <Empty.Title>{t().records.emptyChat}</Empty.Title>
+                <Empty.Description>{t().records.emptyHint}</Empty.Description>
+              </Empty.Header>
+            </Empty.Root>
+          {:else}
+            {#each chatGroups as g (g.day)}
+              <div class="rd-daylabel">{fmtDay(g.day, t().records.dateFull)}</div>
+              {#each g.items as r (r.id)}
+                <button
+                  type="button"
+                  class="rd-mrow"
+                  data-turn-id={r.id}
+                  onclick={() => (openedTurnId = r.id)}
+                >
+                  <span class="rd-time">{localTime(r.startedAt)}</span>
+                  <span class="rd-body">
+                    <span class="rd-ask">
+                      {#if r.endReason}
+                        <TriangleAlertIcon class="rd-warn" />
+                      {/if}
+                      {r.firstUser}
+                    </span>
+                    {#if r.lastReply}
+                      <!-- ⚠️ 全文给进去，让 CSS 截（text-overflow: ellipsis）。
+                           后端不截、前端也不截 —— 拉宽窗口自动多显示，复制出来是全文。 -->
+                      <span class="rd-reply">{r.lastReply}</span>
+                    {/if}
+                  </span>
+                  <span class="rd-count2">{r.messageCount}</span>
+                  <ChevronRightIcon class="rd-chev" />
+                </button>
+              {/each}
+            {/each}
+            {#if chatHasMore}
+              <Button
+                variant="ghost"
+                onclick={loadMoreChat}
+                class="text-muted-foreground w-full rounded-none font-normal"
+              >
+                {t().records.loadMore}
+              </Button>
+            {/if}
+          {/if}
+        {:else}
+          {#if toolError}
+            <div class="text-destructive px-4 py-5 text-center text-xs">
+              {t().records.loadFailed}{toolError}
+            </div>
+          {:else if toolLoading && toolItems.length === 0}
+            <div class="flex flex-col gap-2 p-3">
+              {#each SKELETON_ROWS as i (i)}
+                <Skeleton class="h-9 w-full" />
+              {/each}
+            </div>
+          {:else if toolItems.length === 0}
+            <Empty.Root class="py-10">
+              <Empty.Header>
+                <Empty.Title>{t().records.emptyTool}</Empty.Title>
+                {#if toolStatus}
+                  <!-- ⭐ 态势：让用户分得清「真的只有几条」和「筛条件太窄」 -->
+                  <Empty.Description>
+                    {t().records.scanned.replace("{n}", String(toolStatus.scanned))}
+                  </Empty.Description>
+                {/if}
+              </Empty.Header>
+            </Empty.Root>
+          {:else}
+            {#each toolGroups as g (g.day)}
+              <div class="rd-daylabel">{fmtDay(g.day, t().records.dateFull)}</div>
+              {#each g.items as r (r.seq)}
+                <button
+                  type="button"
+                  class="rd-trow"
+                  class:is-failed={r.ok === false}
+                  data-tool-seq={r.seq}
+                  onclick={() => (openedToolSeq = r.seq)}
+                >
+                  <span class="rd-time">{localTime(r.startedAt)}</span>
+                  <span class="rd-tname" data-tool={r.name}>{r.name}</span>
+                  <span class="rd-ok" data-ok={r.ok === true ? "1" : r.ok === false ? "0" : "n"}>
+                    {#if r.ok === true}
+                      <CircleCheckIcon />
+                    {:else if r.ok === false}
+                      <CircleXIcon />
+                    {:else}
+                      <CircleHelpIcon />
+                    {/if}
+                  </span>
+                  <span class="rd-dur" class:slow={(r.elapsedMs ?? 0) >= SLOW_MS}>
+                    {fmtDuration(r.elapsedMs)}
+                  </span>
+                  <span class="rd-args">
+                    {r.argsPreview}{#if r.argsPreview.length < r.argsSize - 4}<span class="rd-ellip"
+                        >…</span
+                      >{/if}
+                    {#if r.detail}<span class="rd-detail">{r.detail}</span>{/if}
+                  </span>
+                  <ChevronRightIcon class="rd-chev" />
+                </button>
+              {/each}
+            {/each}
+            {#if toolStatus?.hasMore}
+              <Button
+                variant="ghost"
+                onclick={loadMoreTools}
+                class="text-muted-foreground w-full rounded-none font-normal"
+              >
+                {t().records.loadMore}
+              </Button>
+            {/if}
+          {/if}
+        {/if}
+      </div>
 
-  {#if openedTurnId}
-    <TurnDrawer agentId={agentId} turnId={openedTurnId} onClose={() => (openedTurnId = null)} />
-  {/if}
-  {#if openedToolSeq !== null}
-    <ToolCallDrawer agentId={agentId} seq={openedToolSeq} onClose={() => (openedToolSeq = null)} />
-  {/if}
-</div>
+      <div class="border-border text-muted-foreground flex-none border-t px-4 py-2 text-xs">
+        {#if tab === "chat"}
+          <span>{t().records.showing.replace("{n}", String(chatItems.length))}</span>
+        {:else if toolStatus}
+          <span>
+            {t().records.showingOf
+              .replace("{m}", String(toolItems.length))
+              .replace("{n}", String(toolStatus.matched))
+              .replace("{s}", String(toolStatus.scanned))}
+          </span>
+        {/if}
+      </div>
+    </Tabs.Root>
+
+    {#if openedTurnId}
+      <TurnDrawer agentId={agentId} turnId={openedTurnId} onClose={() => (openedTurnId = null)} />
+    {/if}
+    {#if openedToolSeq !== null}
+      <ToolCallDrawer agentId={agentId} seq={openedToolSeq} onClose={() => (openedToolSeq = null)} />
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>
 
 <style>
-  .rd-scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    background: var(--scrim);
-  }
-
-  .rd-dialog {
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    z-index: 51;
-    width: 760px;
-    max-width: calc(100vw - 40px);
-    height: 720px;
-    max-height: calc(100vh - 40px);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    background: var(--pane);
-    border: 1px solid var(--border);
-    border-radius: var(--r-pane);
-    box-shadow: var(--shadow-card), var(--shadow-seg);
-    /*
-     * ⭐ `outline: none` 是**故意的，不是漏了环**（#1160 B2 逐条判定）：
-     *   这个容器是 `tabindex="-1"` 的对话框壳（`:287-291`），只会被**代码**聚焦
-     *   （开框时把焦点收进来），Tab 到不了它 ⇒ 给它画环只会添一圈噪音。
-     *   真正的焦点在框内的控件上，它们各自有环。
-     */
-    outline: none;
-  }
-
-  .rd-head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4) var(--sp-2);
-    flex: 0 0 auto;
-  }
-  .rd-title {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
-  }
-  .rd-who {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    font-family: var(--font-mono);
-  }
-  .rd-spacer {
-    flex: 1;
-  }
-  .rd-icon {
-    width: 26px;
-    height: 26px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-3);
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-  }
-  .rd-icon:hover {
-    background: var(--accent);
-    color: var(--text-1);
-  }
-  .rd-icon svg {
-    width: 15px;
-    height: 15px;
-  }
-
-  .rd-tabs {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-1);
-    padding: 0 var(--sp-4);
-    flex: 0 0 auto;
-    border-bottom: 1px solid var(--border);
-  }
-  .rd-tab {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    height: 34px;
-    padding: 0 var(--sp-3);
-    /* spacing-exempt: -1px 是让 tab 下划线与容器边框重叠的经典技巧，不是间距 */
-    margin-bottom: -1px;
-    background: transparent;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--text-3);
-    cursor: pointer;
-  }
-  .rd-tab:hover {
-    color: var(--text-2);
-  }
-  .rd-tab.on {
-    color: var(--text-1);
-    border-bottom-color: var(--primary);
-    font-weight: 600;
-  }
-  .rd-count {
-    font-family: var(--font-mono);
-    font-size: var(--fs-label);
-    color: var(--text-4);
-    font-weight: 600;
-  }
-  .rd-tab.on .rd-count {
-    color: var(--primary);
-  }
-
-  .rd-filters {
-    padding: var(--sp-3) var(--sp-4) var(--sp-2);
-    flex: 0 0 auto;
-  }
-  .rd-searchrow {
-    position: relative;
-    display: flex;
-    align-items: center;
-  }
-  .rd-searchbox {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    height: 34px;
-    padding: 0 var(--sp-2);
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-  }
-  .rd-searchbox:focus-within {
-    border-color: var(--border-hi);
-    background: var(--pane-2);
-  }
-  .rd-mag {
-    width: 14px;
-    height: 14px;
-    flex: 0 0 auto;
-    color: var(--text-5);
-  }
-  .rd-searchbox input {
-    flex: 1;
-    min-width: 60px;
-    border: 0;
-    /* 环在父级 `:724 .rd-searchbox:focus-within`（边框变色 + 底色变浅）—— #1160 B2 */
-    outline: 0;
-    background: transparent;
-    color: var(--text-1);
-    font: inherit;
-    font-size: 12.5px;
-  }
-  .rd-searchbox input::placeholder {
-    color: var(--text-5);
-  }
-
-  .rd-calbtn {
-    width: 22px;
-    height: 22px;
-    flex: 0 0 auto;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--text-4);
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-  }
-  .rd-calbtn:hover {
-    background: var(--accent);
-    color: var(--text-2);
-  }
-  .rd-calbtn svg {
-    width: 13px;
-    height: 13px;
-  }
-
-  .rd-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    height: 22px;
-    padding: 0 var(--sp-1) 0 var(--sp-2);
-    background: var(--brand-soft);
-    color: var(--primary);
-    border: 1px solid var(--brand-line);
-    border-radius: 5px;
-    font-size: var(--fs-meta);
-    font-weight: 500;
-    white-space: nowrap;
-    flex: 0 0 auto;
-  }
-  .rd-cal {
-    width: 11px;
-    height: 11px;
-  }
-  .rd-chip button {
-    border: 0;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-    padding: 0 var(--sp-1);
-    opacity: 0.7;
-    display: grid;
-    place-items: center;
-  }
-  .rd-chip button:hover {
-    opacity: 1;
-  }
-  .rd-chip button svg {
-    width: 10px;
-    height: 10px;
-  }
-
-  .rd-statusrow {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    margin-top: var(--sp-2);
-    flex-wrap: wrap;
-  }
-  .rd-hint {
-    font-size: var(--fs-label);
-    color: var(--text-5);
-  }
-  .rd-seg {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    height: 26px;
-    padding: 0 var(--sp-2);
-    background: transparent;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    font: inherit;
-    font-size: var(--fs-meta);
-    font-weight: 500;
-    color: var(--text-2);
-    cursor: pointer;
-  }
-  .rd-seg:hover {
-    background: var(--accent);
-  }
-  .rd-seg .rd-n {
-    font-family: var(--font-mono);
-    font-size: var(--fs-label);
-    color: var(--text-4);
-    font-weight: 600;
-  }
-  .rd-seg.on {
-    background: var(--brand-soft);
-    border-color: var(--brand-line);
-    color: var(--primary);
-  }
-  .rd-seg.on .rd-n {
-    color: var(--primary);
-  }
-  .rd-seg.ok.on {
-    background: var(--ok-bg);
-    border-color: var(--ok-line);
-    color: var(--ok);
-  }
-  .rd-seg.ok.on .rd-n {
-    color: var(--ok);
-  }
-  .rd-seg.bad.on {
-    background: var(--danger-bg);
-    border-color: var(--danger-line);
-    color: var(--danger);
-  }
-  .rd-seg.bad.on .rd-n {
-    color: var(--danger);
-  }
-  .rd-seg.pend.on {
-    background: var(--info-bg);
-    border-color: var(--info-line);
-    color: var(--info);
-  }
-  .rd-seg.pend.on .rd-n {
-    color: var(--info);
-  }
-  .rd-nameinput {
-    width: 130px;
-    height: 26px;
-    padding: 0 var(--sp-2);
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-meta);
-  }
-  .rd-nameinput::placeholder {
-    color: var(--text-5);
-  }
-
-  .rd-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    border-top: 1px solid var(--border-soft);
-    overscroll-behavior: contain;
-  }
-
+  /* ── 行版式（没换，只走 token）── */
   .rd-daylabel {
     position: sticky;
     top: 0;
@@ -965,7 +684,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .rd-warn {
+  /* ⚠️ lucide 图标的根元素是子组件的 svg，Svelte 的 scoped class 作用不到它 ——
+     选择器必须挂在 scoped 父元素上、用 :global() 接住 svg（同 DesktopActivityIsland.svelte）。 */
+  .rd-ask :global(.rd-warn) {
     width: 11px;
     height: 11px;
     color: var(--danger);
@@ -1038,7 +759,7 @@
     display: grid;
     place-items: center;
   }
-  .rd-ok svg {
+  .rd-ok :global(svg) {
     width: 12px;
     height: 12px;
   }
@@ -1076,67 +797,14 @@
     color: var(--danger);
   }
 
-  .rd-chev {
+  .rd-mrow :global(.rd-chev),
+  .rd-trow :global(.rd-chev) {
     width: 11px;
     height: 11px;
     color: var(--text-5);
   }
-  .rd-mrow:hover .rd-chev,
-  .rd-trow:hover .rd-chev {
+  .rd-mrow:hover :global(.rd-chev),
+  .rd-trow:hover :global(.rd-chev) {
     color: var(--text-3);
-  }
-
-  .rd-more {
-    display: block;
-    width: 100%;
-    padding: var(--sp-2);
-    background: transparent;
-    border: 0;
-    border-top: 1px solid var(--border-soft);
-    font: inherit;
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-    cursor: pointer;
-  }
-  .rd-more:hover {
-    background: var(--accent);
-    color: var(--text-1);
-  }
-
-  .rd-loading,
-  .rd-error {
-    padding: var(--sp-5) var(--sp-4);
-    text-align: center;
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-  .rd-error {
-    color: var(--danger);
-  }
-
-  .rd-empty {
-    /* spacing-exempt: 空态需要比 --sp-6(32px) 更大的留白，56px 是刻意的 */
-    padding: 56px var(--sp-5);
-    text-align: center;
-  }
-  .rd-empty-t1 {
-    margin: 0 0 var(--sp-2);
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--text-3);
-  }
-  .rd-empty-t2 {
-    margin: 0;
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-  }
-
-  .rd-foot {
-    flex: 0 0 auto;
-    padding: var(--sp-2) var(--sp-4);
-    border-top: 1px solid var(--border-soft);
-    background: var(--pane);
-    font-size: var(--fs-meta);
-    color: var(--text-4);
   }
 </style>
