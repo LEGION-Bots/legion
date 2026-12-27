@@ -394,7 +394,9 @@
         </Tabs.Trigger>
       </Tabs.List>
 
-      <div class="px-4 pt-3 pb-2">
+      <!-- ⚠️ 纵向节奏（12 / 8 / 8）：分隔线在这块下面（列表容器的 border-t），
+           上下两行都要 pb-2 —— 少一个就贴线（#1807 换壳时丢过，#1814 回归）。 -->
+      <div class="px-4 pt-3">
         {#if tab === "chat"}
           <InputGroup.Root>
             <InputGroup.Addon align="inline-start" class="gap-1">
@@ -423,11 +425,11 @@
       </div>
 
       {#if tab === "chat"}
-        <div class="flex items-center gap-2 px-4 pt-2">
+        <div class="flex items-center gap-2 px-4 pt-2 pb-2">
           <span class="text-muted-foreground text-xs">{t().records.chatHint}</span>
         </div>
       {:else}
-        <div class="flex flex-wrap items-center gap-2 px-4 pt-2">
+        <div class="flex flex-wrap items-center gap-2 px-4 pt-2 pb-2">
           <ToggleGroup.Root
             type="single"
             value={toolOk === "" ? "all" : toolOk}
