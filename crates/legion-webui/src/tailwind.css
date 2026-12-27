@@ -528,7 +528,7 @@
 }
 
 .cn-bubble-content {
-  @apply rounded-3xl border border-transparent px-3.5 py-2.5 text-sm leading-relaxed [button,a]:outline-none [button,a]:focus-visible:border-ring [button,a]:focus-visible:ring-3 [button,a]:focus-visible:ring-ring group-data-[align=end]/bubble:self-end;
+  @apply rounded-3xl border border-transparent px-3.5 py-2.5 text-sm leading-relaxed [button,a]:outline-none [button,a]:focus-visible:border-ring [button,a]:focus-visible:ring-2 [button,a]:focus-visible:ring-ring group-data-[align=end]/bubble:self-end;
 }
 
 .cn-bubble-variant-default {
@@ -607,11 +607,11 @@
    ══════════════════════════════════════════════════════════════ */
 
 .cn-trace {
-  @apply gap-2 *:has-[>[data-slot=trace-line]]:rounded-md *:has-[>[data-slot=trace-line]]:focus-visible:ring-3 *:has-[>[data-slot=trace-line]]:focus-visible:ring-ring;
+  @apply gap-2 *:has-[>[data-slot=trace-line]]:rounded-md *:has-[>[data-slot=trace-line]]:focus-visible:ring-2 *:has-[>[data-slot=trace-line]]:focus-visible:ring-ring;
 }
 
 .cn-trace-collapsible-trigger {
-  @apply gap-1 rounded-md focus-visible:ring-3 focus-visible:ring-ring;
+  @apply gap-1 rounded-md focus-visible:ring-2 focus-visible:ring-ring;
 }
 
 .cn-trace-line {
@@ -907,7 +907,7 @@
 }
 
 .cn-calendar-dropdown-root {
-  @apply has-focus:border-ring border-input has-focus:ring-ring border has-focus:ring-3;
+  @apply has-focus:border-ring border-input has-focus:ring-ring border has-focus:ring-2;
 }
 
 .cn-calendar-caption-label {

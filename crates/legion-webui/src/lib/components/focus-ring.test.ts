@@ -198,3 +198,67 @@ describe("④ MessagesPanel `.card:focus-visible` 用 --ring（原 --accent-line
     expect(rule).not.toMatch(/var\(--accent-line/);
   });
 });
+
+// ────────────────── ⑤ 环宽统一 2px（煊 2026-12-27 15:14：太粗 + 被截） ──────────────────
+
+describe("⑤ 焦点环宽统一 2px（全站不再有 3px 环）", () => {
+  const files = walk(srcRoot);
+  // ⚠️ 拼出来而不是写字面量：tailwind 的 content 扫描器会把源码里出现的类名
+  //    当候选 —— 真写 3px 环的类名，会把它又编回 CSS（实测踩到过）。
+  const RING3 = new RegExp("ring-" + "3(?!\\d)|ring-\\[" + "3px\\]");
+
+  it("src 里一处 3px 焦点环（两种写法）都不剩（注释已剥）", () => {
+    const offenders: string[] = [];
+    for (const f of files) {
+      const text = stripCss(readFileSync(f, "utf8"));
+      const m = RING3.exec(text);
+      if (m) offenders.push(`${f.slice(srcRoot.length)} :: ${m[0]}`);
+    }
+    expect(files.length, "walk 没扫到文件（路径算错了 = 假绿）").toBeGreaterThan(200);
+    expect(offenders).toEqual([]);
+  });
+
+  it("反面对照：`ring-2` 确实在（没被误删成没有环）", () => {
+    const n = files.filter((f) => /ring-2/.test(stripCss(readFileSync(f, "utf8")))).length;
+    expect(n).toBeGreaterThanOrEqual(15);
+    expect(tailwind).toMatch(/ring-2\b/);
+  });
+
+  it("bubble.css 的两个手写焦点环：2px 实色 var(--ring)（原 3px 50% alpha）", () => {
+    const bubble = stripCss(read("../../lib/markdown/bubble.css"));
+    const shadows = bubble.match(/box-shadow:\s*0 0 0 [^;]+;/g) ?? [];
+    expect(shadows.filter((s) => s.includes("var(--ring)"))).toEqual([
+      "box-shadow: 0 0 0 2px var(--ring);",
+      "box-shadow: 0 0 0 2px var(--ring);",
+    ]);
+    expect(bubble).not.toMatch(/0 0 0 3px/);
+  });
+});
+
+// ────────────────── ⑥ 环被裁：容器留 gutter（#1793 ⑤ 续） ──────────────────
+
+describe("⑥ todo 左树的溢出容器留了 gutter（环画在盒子外，贴边就被裁）", () => {
+  const panel = stripCss(read("../todo/TodoPanel.svelte"));
+  const ruleOf = (sel: string) => {
+    const i = panel.indexOf(`${sel} {`);
+    if (i === -1) return "";
+    const j = panel.indexOf("}", i);
+    return j === -1 ? "" : panel.slice(i, j);
+  };
+
+  it("`.tnav` 有 padding-inline / margin-inline（1 格 = 4px）", () => {
+    const r = ruleOf(".tnav");
+    expect(r, "切不出 .tnav 规则").not.toBe("");
+    expect(r).toMatch(/padding-inline:\s*calc\(var\(--spacing\) \* 1\)/);
+    expect(r).toMatch(/margin-inline:\s*calc\(var\(--spacing\) \* -1\)/);
+  });
+
+  for (const sel of [".groups-scroll", ".ungrouped-zone"]) {
+    it(`${sel} 有 padding / margin（1 格 = 4px）`, () => {
+      const r = ruleOf(sel);
+      expect(r, `切不出 ${sel} 规则`).not.toBe("");
+      expect(r).toMatch(/padding:\s*calc\(var\(--spacing\) \* 1\)/);
+      expect(r).toMatch(/margin:\s*calc\(var\(--spacing\) \* -1\)/);
+    });
+  }
+});

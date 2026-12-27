@@ -1049,7 +1049,7 @@
    * 左树里的**改名**输入框（组名 / 列表名）—— 无边框、无背景（外面那层行已经画了框）。
    *
    * ⚠️ **跟 `TagInput.svelte` 同一个做法**：用 `Input` 但把它的「独立控件」那套全压掉
-   *    （`h-8` / `border` / `rounded-lg` / `px-2.5 py-1` / `focus-visible:ring-3` / `md:text-sm`）。
+   *    （`h-8` / `border` / `rounded-lg` / `px-2.5 py-1` / `focus-visible:ring-2` / `md:text-sm`）。
    *    它在这里不是表单控件，是**一行文字入口**，活在 32px 的树行里 ——
    *    留任何一条默认值都会把行撑变形。
    *    （`TagInput` 那条注释还写着：裸 `<input>` 同样会被 `check:tokens` 拦。）
@@ -2515,6 +2515,17 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
+    /**
+     * ⚠️ **焦点环的 gutter，不是装饰**（煊 2026-12-27：「焦点环太粗了，有些地方被截掉」）。
+     *
+     * `.tnav` 是 `overflow: hidden`，而树里的行是 shadcn `Button`（环 = 向外的
+     * box-shadow）且 `w-full` 顶着容器边 ⇒ 环那 2px 整条落在裁剪区外。
+     * `padding-inline` 给环留 4px 空地，负 `margin-inline` 把多出来的 8px 抵回去
+     * ⇒ **内容位置一个像素不变**（CDP 实测所有行 rect 0 diff）。
+     * 同 `PartnersSection` 滚动容器的 `px-1 -mx-1` 先例。
+     */
+    padding-inline: calc(var(--spacing) * 1);
+    margin-inline: calc(var(--spacing) * -1);
   }
 
   /** 智能视图区：4 行固定，**永不滚** —— 它得一直在，用户随时能点过去 */
@@ -2554,6 +2565,10 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
+    /* ⚠️ 同上：它自己滚 ⇒ `overflow-x` 被算成 auto，它自己的边就是裁剪边。
+       4px 内边距给环留地方，负外边距抵回去（行位置不变）。 */
+    padding: calc(var(--spacing) * 1);
+    margin: calc(var(--spacing) * -1);
   }
 
   /* ═══ 左树底部：新建列表 / 新建组 ═══
@@ -2738,6 +2753,9 @@
     display: flex;
     flex-direction: column;
     align-items: stretch;
+    /* ⚠️ 同 `.groups-scroll`：这一块也会滚，不给内边距环就被裁。 */
+    padding: calc(var(--spacing) * 1);
+    margin: calc(var(--spacing) * -1);
   }
 
   /* 拖拽进行中：给未分组区一个可见边框（它现在够大了，不用再放大） */

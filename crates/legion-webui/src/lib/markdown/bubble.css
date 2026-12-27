@@ -1719,7 +1719,7 @@
 .md-body .lg-ask-choice:focus-visible {
   outline: none;
   border-color: var(--ring);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 /* ── 圆点（原版 `size-4 rounded-full border`）── */
@@ -1939,7 +1939,7 @@
 .md-body .lg-video-cover:focus-visible {
   outline: none;
   border-color: var(--ring);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 /*
