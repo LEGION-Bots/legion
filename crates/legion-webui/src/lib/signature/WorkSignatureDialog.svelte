@@ -9,6 +9,7 @@
    *  ┌───────────────────────────────────┐
    *  │ 💊 生病难受中                    ✕ │  ← 选中的那条（点 ✕ 清掉）
    *  └───────────────────────────────────┘
+   *   空签名                                    ← 默认项（固定第一行，不在备选里）
    *   👨‍💻 疯狂打码中
    *   🗓 会议轰炸中
    *   📊 掉入PPT中
@@ -21,6 +22,8 @@
    * ## 交互
    *
    * - 点一条 ⇒ 选中（`draft`），上面那一行跟着换
+   * - 「空签名」（默认项，固定第一行）⇒ `draft = ""`：没签名时它就是选中的那条，也用来清签名
+   *   ⚠️ 它不在 `list` 里 —— 不落盘、不可删、不占 16 条名额
    * - 上面那行的 ✕ ⇒ **清掉签名**（`draft = ""`）
    * - 「编辑备选」⇒ 进入编辑态：每条右边出一个删除按钮，下面多一行「写一条自己的签名… + 添加」
    * - 「确定」⇒ 一次性提交（`setWorkSignature` + 需要时 `setWorkSignaturePresets`）并关掉
@@ -40,7 +43,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { cn } from "$lib/utils.js";
-  import { Check, Pencil, Plus, X } from "@lucide/svelte";
+  import { Check, CircleSlash, Pencil, Plus, X } from "@lucide/svelte";
   import {
     addPresetToList,
     emojiForSignature,
@@ -159,6 +162,23 @@
 
     <!-- 备选列表 -->
     <div class="flex max-h-72 flex-col gap-1 overflow-y-auto">
+      <!-- ⭐ 空签名（默认项，固定第一行，不落盘、不可删）—— 点它 = 清签名 -->
+      <Button
+        variant="ghost"
+        class={cn(
+          "justify-start gap-2 font-normal",
+          draft === "" ? "bg-accent text-accent-foreground" : "",
+        )}
+        data-testid="signature-option-none"
+        aria-pressed={draft === ""}
+        onclick={() => pick("")}
+      >
+        <CircleSlash class="size-4 shrink-0" />
+        <span class="text-sm">{t().settings.signatureOptionNone}</span>
+        {#if draft === ""}
+          <Check class="ms-auto size-4" />
+        {/if}
+      </Button>
       {#if list.length === 0}
         <p class="text-muted-foreground py-4 text-center text-xs" data-testid="signature-empty">
           {t().settings.signatureEmptyList}
