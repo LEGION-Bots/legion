@@ -173,7 +173,8 @@ export const zh = {
   /** 聊天区 */
   chat: {
     empty: "还没有消息",
-    placeholder: "说点什么…",
+    /** 聊天输入框占位文案（煊 2026-12-27：换成「今天帮你做些什么？」，并带上 `/` 调技能的提示） */
+    placeholder: "今天帮你做些什么？ /调用技能或指令",
     voiceErrorTooLong: "录音超过 120 秒，没送识别，请重说短一点",
     voiceErrorGeneric: "语音识别失败",
     attach: "附件",
@@ -456,7 +457,7 @@ export const zh = {
    * 通用 markdown 输入框（`MarkdownInput.svelte`）—— 三处输入框共用。
    *
    * ⚠️ 只放「组件自己的」文案；**placeholder 由调用方传**，
-   * 因为三处的语义不同（聊天说「说点什么…」、todo 说「加一条待办」）。
+   * 因为三处的语义不同（聊天说「今天帮你做些什么？ /调用技能或指令」、todo 说「加一条待办」）。
    */
   editor: {
     attach: "添加文件",
