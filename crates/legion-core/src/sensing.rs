@@ -3214,7 +3214,7 @@ pub struct BoardBrief {
     pub lead: Option<String>,
     /// 当前版章程（按 `seq` 升序）；空 ⇒ `board_charter` 不出现。
     pub charters: Vec<BoardCharterBrief>,
-    /// 三项计数（V13）；全 0 ⇒ `board_hint` 不出现。
+    /// 两项计数（V13）；全 0 ⇒ `board_hint` 不出现。
     pub hint: HintCounts,
 }
 
@@ -3327,18 +3327,18 @@ fn render_board_charter(brief: &BoardBrief) -> Option<String> {
     Some(out)
 }
 
-/// 把部门白板的三项计数渲染成一个 reading 的值。
+/// 把部门白板的两项计数渲染成一个 reading 的值。
 ///
 /// ⚠️ **只有计数，没有任何标题 / 正文**（V13，煊 v3 定）。
-/// 三项全 0 ⇒ `None`（整行不出现）。
+/// 两项全 0 ⇒ `None`（整行不出现）。
 fn render_board_hint(brief: &BoardBrief) -> Option<String> {
     let h = &brief.hint;
     if h.is_zero() {
         return None;
     }
     Some(format!(
-        "部门白板（{}）：我的 propose {} 条 · 我提的 propose 有新回复 {} 条 · 新 propose {} 条",
-        brief.section_name, h.my_open_proposes, h.replied_to_mine, h.new_proposes
+        "部门白板（{}）：有未读帖 {} 条 · 我发的帖有新回复 {} 条",
+        brief.section_name, h.unread_posts, h.replied_to_mine
     ))
 }
 
@@ -6625,9 +6625,8 @@ mod tests {
             Arc::new(FakeBoard(Some(board_brief(
                 vec![board_charter("目标", "把白板做出来", 2, "user")],
                 HintCounts {
-                    my_open_proposes: 2,
+                    unread_posts: 3,
                     replied_to_mine: 1,
-                    new_proposes: 3,
                 },
             )))),
         );
@@ -6635,10 +6634,10 @@ mod tests {
         assert_eq!(r.len(), 2, "一个 sensor 出两个 reading");
         assert_eq!(r[0].0, "board_charter", "章程在前（更稳）");
         assert_eq!(r[1].0, "board_hint", "计数在后（更易变）");
-        // V13：一行三段，格式照设计稿
+        // V13：一行两段（2026-12-27 贴吧化：三项 → 两项）
         assert_eq!(
             r[1].1,
-            "部门白板（开发）：我的 propose 2 条 · 我提的 propose 有新回复 1 条 · 新 propose 3 条"
+            "部门白板（开发）：有未读帖 3 条 · 我发的帖有新回复 1 条"
         );
         assert!(!r[1].1.contains("目标"), "V13：hint 里不能出现任何标题");
         // V15：charter 带版本 + 作者
@@ -6652,7 +6651,7 @@ mod tests {
             "cet",
             Arc::new(FakeBoard(Some(board_brief(vec![], HintCounts::default())))),
         );
-        assert!(s.read().is_empty(), "三项全 0 + 没章程 ⇒ 一个字都不出");
+        assert!(s.read().is_empty(), "两项全 0 + 没章程 ⇒ 一个字都不出");
 
         // 只有 hint
         let s = BoardSensor::new(
@@ -6660,7 +6659,7 @@ mod tests {
             Arc::new(FakeBoard(Some(board_brief(
                 vec![],
                 HintCounts {
-                    my_open_proposes: 1,
+                    unread_posts: 1,
                     ..Default::default()
                 },
             )))),
