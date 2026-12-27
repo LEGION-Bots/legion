@@ -352,6 +352,19 @@ export type ToolPart = {
  * ⚠️ 两边必须同时改：这是跨语言的结构，一边加了字段另一边不知道就是**静默丢数据**。
  * （2026-10-21 加 `inputSchema` 时，前端这份就是靠这条注释提醒补的。）
  */
+/**
+ * ⭐ **MCP 图标**（`serverInfo.icons` / `tools[].icons` / toml `icon`）—— 对齐 Rust
+ * `domain::mcp::Icon`。Rust 侧 `Icon::parse` / `Icon::parse_src` 已过安全闸
+ * （只接受 `https:` / `data:image/`、不带凭证），前端仍按同一规则再筛一次才渲染。
+ */
+export type McpIcon = {
+  src: string;
+  /** ⚠️ 字段名跟 Rust `Icon` 的序列化一致（snake_case，不是 MCP wire 上的 `mimeType`） */
+  mime_type?: string | null;
+  sizes?: string[];
+  theme?: string | null;
+};
+
 export type ToolDescriptor = {
   name: string;
   description?: string;
@@ -405,6 +418,12 @@ export type ToolDescriptor = {
    * ⚠️ 平台工具永远没有。
    */
   entrypoints?: string[];
+  /**
+   * ⭐ 这条工具的图标（MCP 2025-11-25 `tools[].icons`，Rust 已解析并过安全闸）。
+   * 右栏 MCP App 取图标优先级：`tool.icons` → `server.icons` → 首字 badge。
+   * 平台工具永远没有。
+   */
+  icons?: McpIcon[];
 };
 
 // ---------- ⭐ 文档（`legion_show` 的载体）----------
@@ -641,6 +660,11 @@ export type McpInstallRequest = {
    * 不传 = false；Rust 侧 `InstallRequest` 是 `rename_all = "camelCase"`。
    */
   dgcCredential?: boolean;
+  /**
+   * ⭐ **图标 URL**（registry 条目的 `icon`）—— 安装时校验后写进 toml `icon`，
+   * 右栏 MCP App 在 server 没自报 icons 时兜底显示。不传 / null = 没有。
+   */
+  icon?: string | null;
 };
 
 /**
@@ -1011,6 +1035,12 @@ export type McpServerView = {
   tools: ToolDescriptor[];
   /** 就绪时有：它提供哪些界面资源 */
   uiResources: McpUiResource[];
+  /**
+   * ⭐ **右栏 MCP App 的图标候选**（已过安全闸）：
+   * `ready` 且 server 握手里自报了 `serverInfo.icons` ⇒ 那些；否则 / 为空 ⇒ toml `icon` 兜底。
+   * 工具级 `tools[].icons` 照旧在 `tools` 里。旧后端不发这个字段 ⇒ 前端按空处理。
+   */
+  icons?: McpIcon[];
   /**
    * ⭐⭐ **盘上真有这份配置文件吗** —— 界面**只显示 `true` 的**。
    *

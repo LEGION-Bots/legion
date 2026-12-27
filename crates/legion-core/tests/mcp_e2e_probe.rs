@@ -34,6 +34,7 @@ fn server_script() -> PathBuf {
 
 fn config() -> McpServerConfig {
     McpServerConfig {
+        icon: None,
         dgc_credential: false,
 
         owner: None,

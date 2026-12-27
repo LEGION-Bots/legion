@@ -487,6 +487,9 @@
       // #1657：registry 条目 `auth: dgc-token` ⇒ 装带 `dgc_credential = true`，
       // 运行时才会读槽注 `X-DGC-Credential`。手填 / 编辑路径没有 `entry` ⇒ false。
       dgcCredential: isDgcTokenAuth(entry?.auth),
+      // ⭐ 图标 URL：registry 条目自带的就原样落进 toml `icon`（右栏兜底显示）。
+      // 手填 / 编辑路径没有 `entry` ⇒ null；编辑保存由 core 读原样保留旧 icon。
+      icon: entry?.icon ?? null,
     };
 
     const res = await mcpStore.install(req);

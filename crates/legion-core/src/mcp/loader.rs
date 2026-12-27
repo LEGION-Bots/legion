@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use super::manager::McpManager;
-use crate::domain::mcp::{McpServerConfig, McpTransport};
+use crate::domain::mcp::{Icon, McpServerConfig, McpTransport};
 
 // ============ ① 结果类型 ============
 
@@ -168,6 +168,16 @@ struct TomlConfig {
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+
+    /// ⭐ 图标 URL（安装时从 registry 条目写入，界面兜底用）。
+    ///
+    /// 只接受 `https:` / `data:image/`（过 [`Icon::parse_src`]）；坏值丢弃并 warning，
+    /// 不拖垮整个 server。
+    ///
+    /// ⚠️ 跨版本契约：旧版 legion 的 `TomlConfig` 是 `deny_unknown_fields`，读到这个键
+    /// 会整份加载失败 ⇒ [`to_toml`] 写出时带版本要求注释，发版顺序由 release owner 排。
+    #[serde(default)]
+    icon: Option<String>,
 
     /// ⭐ dgc 自营 MCP 标记（#1657）—— `true` 时 transport 才注 X-DGC-Credential。
     /// 默认 false。`deny_unknown_fields` 下 ≤0.9.0 读到这个键会加载失败（跨版本契约，
@@ -468,6 +478,13 @@ pub fn to_toml(config: &McpServerConfig) -> String {
     if config.dgc_credential {
         s.push_str("\n# 需要 legion ≥ 0.9.1\n");
         s.push_str("dgc_credential = true\n");
+    }
+    // ⭐ 图标 URL（安装时从 registry 写入）—— 必须写在顶层（`match transport` 之前），
+    //    否则会掉进 `[env]` / `[headers]` 表里。跨版本契约：旧版读到 `icon` 会整份
+    //    加载失败 ⇒ 注释标出最低版本，发版顺序由 release owner 排。
+    if let Some(icon) = &config.icon {
+        s.push_str("\n# 需要 legion ≥ 1.2.0\n");
+        s.push_str(&format!("icon = {}\n", toml_str(icon.src())));
     }
     // ⭐⭐ **`enabled` 不再写进 toml**（2026-11-15，状态外置到 `mcp-state.json`）
     //
@@ -1233,6 +1250,20 @@ fn parse_raw(
     // ⚠️ 所以**必须报警告**：用户改了 toml 里的 `enabled` 发现没反应，
     //    不告诉他的话，他会一直以为自己设生效了。
     let mut warnings = Vec::new();
+    // ⭐ 图标 URL 走同一道安全闸；坏图标只丢图标（+ warning），不拖垮 server。
+    let icon = match cfg.icon.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(src) => match Icon::parse_src(src) {
+            Some(icon) => Some(icon),
+            None => {
+                warnings.push(
+                    "`icon` 地址不安全（只接受 https: / data:image/，且不能带凭证）—— 已忽略"
+                        .to_string(),
+                );
+                None
+            }
+        },
+        None => None,
+    };
     if cfg.enabled.is_some() {
         warnings.push(
             "`enabled` 已废弃（状态改存在 `~/.legion/mcp-state.json`）—— \
@@ -1261,6 +1292,7 @@ fn parse_raw(
             },
             // ⭐ dgc 标记从 toml 读（省略 = false，第三方 server 不注凭据）
             dgc_credential: cfg.dgc_credential,
+            icon,
             transport,
         },
         warnings,
@@ -1624,7 +1656,8 @@ where
     };
     Ok((
         McpServerConfig {
-            // ⚠️ 归属必须跟着走 —— 展开只换 env / headers，其余字段一个字都不能动
+            // ⚠️ 归属 / 图标都必须跟着走 —— 展开只换 env / headers，其余字段一个字都不能动
+            icon: cfg.icon.clone(),
             owner: cfg.owner.clone(),
             enabled: cfg.enabled,
             id: cfg.id.clone(),
@@ -2140,6 +2173,7 @@ command = "echo"
         let sdir = tmpdir("expand-owner");
         crate::secrets::write_to(&sdir, "k", "real").unwrap();
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: Some("t1".to_string()),
@@ -2242,6 +2276,7 @@ command = "echo"
 
         let mut m = McpManager::new();
         m.register(McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -2457,6 +2492,7 @@ command = "echo"
         crate::secrets::write_to(&sdir, "t1gitea", "real-token-abc\n").unwrap();
 
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -2498,6 +2534,7 @@ command = "echo"
     fn expand_secrets_明文env原样保留() {
         let sdir = tmpdir("expand-secrets-plain");
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -2527,6 +2564,7 @@ command = "echo"
     fn expand_secrets_引用不存在时报错不静默() {
         let sdir = tmpdir("expand-secrets-missing");
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -2552,6 +2590,7 @@ command = "echo"
         let sdir = tmpdir("expand-secrets-http");
         crate::secrets::write_to(&sdir, "corp", "xyz").unwrap();
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -2590,6 +2629,7 @@ command = "echo"
         let sdir = tmpdir("expand-secrets-pure");
         crate::secrets::write_to(&sdir, "k", "real").unwrap();
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -2959,6 +2999,7 @@ mod config_path_tests {
 
     fn cfg(id: &str, owner: Option<&str>) -> McpServerConfig {
         McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: owner.map(str::to_string),
@@ -3065,7 +3106,7 @@ mod config_path_tests {
 #[cfg(test)]
 mod to_toml_roundtrip_tests {
     use super::write_config_atomic;
-    use crate::domain::mcp::{McpServerConfig, McpTransport, ToolFilter};
+    use crate::domain::mcp::{Icon, McpServerConfig, McpTransport, ToolFilter};
 
     fn roots(tag: &str) -> (crate::paths::Roots, std::path::PathBuf) {
         let home =
@@ -3079,6 +3120,7 @@ mod to_toml_roundtrip_tests {
     fn samples() -> Vec<McpServerConfig> {
         vec![
             McpServerConfig {
+                icon: Icon::parse_src("https://example.test/gitea-icon.png"),
                 dgc_credential: false,
 
                 owner: None,
@@ -3093,6 +3135,7 @@ mod to_toml_roundtrip_tests {
                 },
             },
             McpServerConfig {
+                icon: None,
                 dgc_credential: false,
 
                 owner: Some("t1".into()),
@@ -3110,6 +3153,7 @@ mod to_toml_roundtrip_tests {
             //    就变成 `headers.dgc_credential`（bool）⇒ 类型错 ⇒ load_one 失败。
             //    旧样本 headers 为空，所以 bug 在场时 4/4 还是绿。
             McpServerConfig {
+                icon: None,
                 dgc_credential: true,
                 owner: None,
                 enabled: true,
@@ -3123,6 +3167,7 @@ mod to_toml_roundtrip_tests {
             },
             // ⭐ 同一 bug 的另一条表：`[env]`（stdio + env 非空），对称钉住。
             McpServerConfig {
+                icon: None,
                 dgc_credential: true,
                 owner: None,
                 enabled: true,
@@ -3205,6 +3250,22 @@ mod to_toml_roundtrip_tests {
             assert_eq!(back.id, orig.id, "id 变了\n{text}");
             assert_eq!(back.name, orig.name, "name 丢了\n{text}");
             assert_eq!(back.transport, orig.transport, "transport 变了\n{text}");
+            // ⭐ icon 也要原样往返（有 icon 的那条样本；没有的保持 None）
+            assert_eq!(back.icon, orig.icon, "icon 丢了\n{text}");
+            if orig.icon.is_some() {
+                assert!(
+                    text.contains("icon = \"https://example.test/gitea-icon.png\""),
+                    "有 icon 的配置写盘必须有 icon 行：\n{text}"
+                );
+                assert!(
+                    text.contains("# 需要 legion ≥ 1.2.0"),
+                    "跨版本契约注释也要有：\n{text}"
+                );
+                assert!(
+                    text.find("icon = ").unwrap() < text.find("transport = ").unwrap(),
+                    "icon 必须在顶层（transport 之前）：\n{text}"
+                );
+            }
         }
     }
 
@@ -3294,6 +3355,7 @@ mod mcp_state_apply_tests {
     /// 在公共目录里放一个能加载的 server 配置。
     fn put_server(r: &crate::paths::Roots, id: &str) {
         let cfg = crate::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -3442,6 +3504,7 @@ url = "http://127.0.0.1:1/mcp"
         let dir = r.profile_mcp("t1");
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = crate::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: Some("t1".to_string()),
@@ -3499,6 +3562,7 @@ mod sync_from_disk_tests {
 
     fn cfg(id: &str, url: &str) -> McpServerConfig {
         McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -3878,6 +3942,7 @@ mod secret_origin {
 
     fn config_with_env(id: &str, owner: Option<&str>, env: &[(&str, &str)]) -> McpServerConfig {
         McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: owner.map(str::to_string),
@@ -4083,5 +4148,124 @@ mod secret_origin {
             }],
             "只有一个回落，别把私有命中也算进去"
         );
+    }
+}
+
+#[cfg(test)]
+mod icon_toml_tests {
+    use super::*;
+    use crate::domain::mcp::{Icon, McpServerConfig, McpTransport, ToolFilter};
+
+    fn tmp_file(tag: &str, body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "legion-icon-toml-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{tag}.toml"));
+        std::fs::write(&path, body).unwrap();
+        (dir, path)
+    }
+
+    fn base_toml(extra: &str) -> String {
+        format!("name = \"probe\"\n{extra}transport = \"stdio\"\ncommand = \"/bin/true\"\n")
+    }
+
+    #[test]
+    fn icon_安全闸_放行_https_与_data_image_拒绝脚本与凭证() {
+        assert!(Icon::parse_src("https://example.test/icon.png").is_some());
+        assert!(Icon::parse_src("https://cdn.example.test/a/b.svg").is_some());
+        assert!(Icon::parse_src("data:image/png;base64,AAAA").is_some());
+        assert!(Icon::parse_src(" https://example.test/icon.png ").is_some());
+
+        for bad in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "file:///etc/passwd",
+            "http://example.test/icon.png",
+            "ws://example.test/icon.png",
+            "data:text/html,<script>alert(1)</script>",
+            "https://user:pass@example.test/icon.png",
+            "https://example.test@evil.test/icon.png",
+            "",
+            "   ",
+        ] {
+            assert!(Icon::parse_src(bad).is_none(), "不该放行：{bad:?}");
+        }
+    }
+
+    #[test]
+    fn toml_里的_icon_能读回来() {
+        let (dir, path) = tmp_file(
+            "ok",
+            &base_toml("icon = \"https://example.test/icon.png\"\n"),
+        );
+        let (cfg, warnings) = read_raw(&path, None).unwrap();
+        assert_eq!(
+            cfg.icon.as_ref().map(Icon::src),
+            Some("https://example.test/icon.png"),
+            "icon 没读出来"
+        );
+        assert!(
+            warnings.is_empty(),
+            "合法 icon 不该有 warning：{warnings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 坏图标只丢图标不拖垮_server() {
+        let (dir, path) = tmp_file("bad", &base_toml("icon = \"javascript:alert(1)\"\n"));
+        let (cfg, warnings) = read_raw(&path, None).unwrap();
+        assert!(cfg.icon.is_none(), "不安全地址不能进 config");
+        assert_eq!(cfg.name, "probe", "server 本身照样加载");
+        assert!(
+            warnings.iter().any(|w| w.contains("icon")),
+            "坏图标要警告，不能静默吞：{warnings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 没写_icon_的老配置照常加载() {
+        let (dir, path) = tmp_file("legacy", &base_toml(""));
+        let (cfg, warnings) = read_raw(&path, None).unwrap();
+        assert!(cfg.icon.is_none());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn icon_只在有值时写出_且落在顶层() {
+        let with_icon = McpServerConfig {
+            icon: Icon::parse_src("https://example.test/icon.png"),
+            dgc_credential: false,
+            owner: None,
+            enabled: true,
+            id: "x".into(),
+            name: "X".into(),
+            tools_filter: ToolFilter::default(),
+            transport: McpTransport::Stdio {
+                command: "npx".into(),
+                args: vec![],
+                env: vec![("TOKEN".into(), "v".into())],
+            },
+        };
+        let text = to_toml(&with_icon);
+        assert!(
+            text.contains("icon = \"https://example.test/icon.png\"\n"),
+            "{text}"
+        );
+        assert!(
+            text.find("icon = ").unwrap() < text.find("[env]").unwrap(),
+            "icon 掉进 [env] 表里了：\n{text}"
+        );
+        let without = McpServerConfig {
+            icon: None,
+            ..with_icon
+        };
+        assert!(!to_toml(&without).contains("icon ="), "None 不该写空行");
     }
 }

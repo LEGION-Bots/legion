@@ -16,6 +16,7 @@ import {
   mcpLauncherEntries,
   mcpToolLaunchers,
   mcpWorkbenches,
+  safeIconSrc,
 } from "./catalog";
 
 /** 造一个「就绪的、盘上有配置的」已安装 server（其余字段不关心） */
@@ -358,5 +359,89 @@ describe("mcpToolLaunchers —— 没有 entrypoints、但 agent 调得动的 UI
   it("server 没有 name ⇒ serverName 退回 id（不编一个）", () => {
     const s = server({ id: "x", name: "", tools: [uiTool("t")] });
     expect(mcpToolLaunchers([s])[0].serverName).toBe("x");
+  });
+});
+
+
+describe("MCP App 图标 —— 优先级 / 安全筛 / 首字降级", () => {
+  const ic = (src: string) => ({ src });
+
+  it("★ tool.icons 优先于 server.icons；都没有 ⇒ 不带 iconUrl（退首字 badge）", () => {
+    const s = server({
+      id: "ex",
+      name: "Excalidraw",
+      icons: [ic("https://example.test/server.png")],
+      tools: [{ ...uiTool("create_view"), icons: [ic("https://example.test/tool.png")] }],
+    });
+    expect(mcpWorkbenches([s])[0].iconUrl).toBe("https://example.test/tool.png");
+
+    const onlyServer = server({
+      id: "ex2",
+      name: "Excalidraw",
+      icons: [ic("https://example.test/server.png")],
+      tools: [uiTool("create_view")],
+    });
+    expect(mcpWorkbenches([onlyServer])[0].iconUrl).toBe("https://example.test/server.png");
+
+    const none = server({ id: "ex3", name: "Excalidraw", tools: [uiTool("create_view")] });
+    const app = mcpWorkbenches([none])[0];
+    expect(app.iconUrl).toBeUndefined();
+    expect(app.badge).toBe("E");
+  });
+
+  it("⚠️ 不安全 / 坏的 icon 被跳过：坏 tool icon 退到 server icon；全坏 ⇒ 无 iconUrl", () => {
+    const s = server({
+      id: "x",
+      name: "X",
+      icons: [ic("javascript:alert(1)"), ic("https://example.test/ok.png")],
+      tools: [
+        { ...uiTool("draw"), icons: [ic("http://example.test/plain.png")] },
+      ],
+    });
+    expect(mcpWorkbenches([s])[0].iconUrl).toBe("https://example.test/ok.png");
+
+    const allBad = server({
+      id: "y",
+      name: "Y",
+      icons: [ic("javascript:alert(1)"), ic("https://u:p@example.test/x.png"), ic("data:text/html,<b>")],
+      tools: [{ ...uiTool("draw"), icons: [ic("file:///tmp/x.png")] }],
+    });
+    const app = mcpWorkbenches([allBad])[0];
+    expect(app.iconUrl).toBeUndefined();
+    expect(app.badge).toBe("Y");
+  });
+
+  it("安全筛：https / data:image 放行；http / javascript / file / 带凭证 拒绝", () => {
+    expect(safeIconSrc("https://example.test/a.png")).toBe("https://example.test/a.png");
+    expect(safeIconSrc("  https://example.test/a.png  ")).toBe("https://example.test/a.png");
+    expect(safeIconSrc("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");
+    for (const bad of [
+      "http://example.test/a.png",
+      "javascript:alert(1)",
+      "JaVaScRiPt:alert(1)",
+      "file:///etc/passwd",
+      "https://user:pass@example.test/a.png",
+      "https://example.test@evil.test/a.png",
+      "data:text/html,<script>alert(1)</script>",
+      "",
+      123 as unknown as string,
+    ]) {
+      expect(safeIconSrc(bad), `不该放行：${String(bad)}`).toBeUndefined();
+    }
+  });
+
+  it("工具启动器的 server 级卡也拿 server icons（没有 ⇒ 不带 iconUrl，退 badge）", () => {
+    const withIcon = server({
+      id: "debug",
+      name: "Debug",
+      icons: [ic("https://example.test/debug.png")],
+      tools: [uiTool("debug-tool")],
+    });
+    const g = mcpToolLaunchers([withIcon])[0];
+    expect(g.iconUrl).toBe("https://example.test/debug.png");
+    expect(g.badge).toBe("D");
+
+    const without = server({ id: "debug2", name: "Debug", tools: [uiTool("debug-tool")] });
+    expect(mcpToolLaunchers([without])[0].iconUrl).toBeUndefined();
   });
 });

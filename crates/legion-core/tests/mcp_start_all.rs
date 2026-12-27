@@ -23,6 +23,7 @@ fn runnable(id: &str) -> McpServerConfig {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe_mcp_server.py");
     McpServerConfig {
+        icon: None,
         dgc_credential: false,
 
         owner: None,
@@ -41,6 +42,7 @@ fn runnable(id: &str) -> McpServerConfig {
 /// 一个**保证起不来**的 stdio server（命令不存在）。
 fn broken(id: &str) -> McpServerConfig {
     McpServerConfig {
+        icon: None,
         dgc_credential: false,
 
         owner: None,
@@ -170,6 +172,7 @@ fn 两个_server_是并发连的() {
     let dir = join_dir.path().to_string_lossy().to_string();
 
     let slow = |id: &str| McpServerConfig {
+        icon: None,
         dgc_credential: false,
 
         owner: None,

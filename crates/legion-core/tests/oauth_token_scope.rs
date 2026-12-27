@@ -32,6 +32,7 @@ use legion_core::paths::Roots;
 
 fn http_server(id: &str, owner: Option<&str>) -> McpServerConfig {
     McpServerConfig {
+        icon: None,
         dgc_credential: false,
 
         id: id.to_string(),
@@ -154,6 +155,7 @@ fn stdio_server_is_not_oauth() {
     let roots = Roots::from_home(tmp.path());
 
     let cfg = McpServerConfig {
+        icon: None,
         dgc_credential: false,
 
         id: "srv".to_string(),

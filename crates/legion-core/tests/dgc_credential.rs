@@ -256,6 +256,7 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 
 fn cfg(id: &str, url: &str, dgc_credential: bool) -> McpServerConfig {
     McpServerConfig {
+        icon: None,
         id: id.to_string(),
         name: id.to_string(),
         enabled: true,

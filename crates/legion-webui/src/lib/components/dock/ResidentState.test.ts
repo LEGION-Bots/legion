@@ -38,6 +38,20 @@ describe("ResidentState —— 住户的宿主状态页（#1627）", () => {
     expect(out).not.toContain("rst-spinner");
   });
 
+  it("⭐ empty：有 iconUrl 时画图片图标（带 no-referrer），不画首字 badge 也不编占位", () => {
+    const out = html({
+      phase: "empty",
+      name: "Excalidraw",
+      badge: "E",
+      iconUrl: "https://example.test/icon.png",
+      tool: "create_view",
+    });
+    expect(out).toMatch(/class="rst-img\b/);
+    expect(out).toContain('src="https://example.test/icon.png"');
+    expect(out).toContain('referrerpolicy="no-referrer"');
+    expect(out).not.toContain("rst-glyph");
+  });
+
   it("⭐ 标题 / 说明里的 app 名与 tool 都是真的（不是写死的 Excalidraw）", () => {
     const out = html({ phase: "empty", name: "别的白板", badge: "别", tool: "draw_thing" });
     expect(out).toContain(t().dock.appEmptyTitle("别的白板"));

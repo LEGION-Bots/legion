@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::domain::mcp::{
-    AuthChallenge, McpError, McpServerConfig, McpServerStatus, McpTransport, ServerCapability,
+    AuthChallenge, Icon, McpError, McpServerConfig, McpServerStatus, McpTransport, ServerCapability,
 };
 use crate::domain::scope::Scope;
 use crate::paths::Roots;
@@ -89,6 +89,13 @@ pub struct InstallRequest {
     /// false → 装完不注 `X-DGC-Credential`（#1657 ten 审出的断链）。
     #[serde(default, alias = "dgc_credential")]
     pub dgc_credential: bool,
+    /// ⭐ **图标 URL**（安装时从 registry 条目原样传）—— 校验后写进 toml `icon`，
+    /// 界面在 server 没自报 icons 时兜底显示。非法地址不拦安装、只丢图标 + warning。
+    ///
+    /// ⚠️ 写出来的 toml 带 `icon` 键，旧版 legion（`deny_unknown_fields`）会整份加载
+    /// 失败 ⇒ 跨版本契约，发版顺序由 release owner 排（见 `to_toml` 注释）。
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// 装成了。
@@ -470,6 +477,21 @@ pub fn install(
 
     let full_id = qualify(&req.short, req.owner.as_deref());
 
+    // ⭐ 图标过安全闸：坏值只丢图标 + warning，不拦安装（一个坏图标不该让 server 装不上）。
+    let (icon, icon_warning) = match req.icon.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(src) => match Icon::parse_src(src) {
+            Some(icon) => (Some(icon), None),
+            None => (
+                None,
+                Some(
+                    "图标地址不安全（只接受 https: / data:image/，且不能带凭证）—— 已忽略"
+                        .to_string(),
+                ),
+            ),
+        },
+        None => (None, None),
+    };
+
     // ── ① 内存里先成形，别急着落盘 ──
     let config = McpServerConfig {
         enabled: true,
@@ -481,10 +503,15 @@ pub fn install(
         owner: req.owner.clone(),
         // ⭐ dgc 标记跟着安装请求走（registry 带标记的条目带 true）
         dgc_credential: req.dgc_credential,
+        icon,
         transport: req.transport,
     };
 
-    commit(manager, roots, config)
+    let mut out = commit(manager, roots, config)?;
+    if let Some(w) = icon_warning {
+        out.warnings.push(w);
+    }
+    Ok(out)
 }
 
 /// ⭐⭐⭐ **写盘 → 注册 → 握手** —— 装和改**共用这一份**（2026-11-21 从 `install` 里抽的）。
@@ -950,6 +977,7 @@ mod tests {
 
     fn stdio_req(short: &str, owner: Option<&str>) -> InstallRequest {
         InstallRequest {
+            icon: None,
             dgc_credential: false,
 
             short: short.into(),
@@ -1015,6 +1043,7 @@ mod tests {
 
             let id = qualify(short, owner);
             let cfg = McpServerConfig {
+                icon: None,
                 dgc_credential: false,
 
                 enabled: true,
@@ -1146,6 +1175,7 @@ mod tests {
         let mgr = Arc::new(Mutex::new(McpManager::new()));
 
         let req = InstallRequest {
+            icon: None,
             dgc_credential: false,
 
             short: "probe-nosecret".into(),
@@ -1193,6 +1223,7 @@ mod tests {
         std::fs::write(secrets.join("probe-token"), "REAL-VALUE-123").unwrap();
 
         let req = InstallRequest {
+            icon: None,
             dgc_credential: false,
 
             short: "probe-expand".into(),
@@ -1274,6 +1305,114 @@ mod tests {
         assert!(!roots.mcp().join("t1.gitea.toml").exists());
         assert!(mgr.lock().unwrap().list().is_empty());
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⭐ 安装请求里的 `icon`（JSON camelCase，跟字段同名）要能读到 —— 读不到就静默丢图标。
+    #[test]
+    fn install_request_反序列化认_icon() {
+        let transport =
+            serde_json::json!({"kind": "stdio", "command": "npx", "args": [], "env": []});
+        let with = serde_json::json!({
+            "short": "x", "name": null, "owner": null,
+            "transport": transport, "icon": "https://example.test/icon.png",
+        });
+        let r: InstallRequest = serde_json::from_value(with).unwrap();
+        assert_eq!(r.icon.as_deref(), Some("https://example.test/icon.png"));
+        let without = serde_json::json!({
+            "short": "x", "name": null, "owner": null, "transport": transport,
+        });
+        let r: InstallRequest = serde_json::from_value(without).unwrap();
+        assert!(r.icon.is_none(), "不传 ⇒ None");
+    }
+
+    /// ⭐⭐ 安装时把 registry 图标写进 toml `icon`（顶层，带跨版本契约注释），
+    /// 并且读回来还是同一个 `Icon`。
+    #[test]
+    fn install_把图标写进_toml_且能读回() {
+        let (roots, home) = tmp_roots("icon-write");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let mut req = stdio_req("iconprobe", None);
+        req.icon = Some("https://example.test/icon.png".into());
+        // /bin/true 不会说 MCP 协议 ⇒ 握手失败，但配置已经写盘（正是这里要验的）
+        let _ = install(&mgr, &roots, req);
+
+        let path = roots.mcp().join("iconprobe.toml");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("没写盘：{e}"));
+        assert!(
+            text.contains("icon = \"https://example.test/icon.png\""),
+            "toml 里没写 icon：\n{text}"
+        );
+        assert!(
+            text.find("icon = ").unwrap() < text.find("transport = ").unwrap(),
+            "icon 必须在顶层：\n{text}"
+        );
+        assert!(
+            text.contains("# 需要 legion ≥ 1.2.0"),
+            "跨版本契约注释丢了：\n{text}"
+        );
+        let (cfg, _) = crate::mcp::loader::read_raw(&path, None).unwrap();
+        assert_eq!(
+            cfg.icon.as_ref().map(|i| i.src()),
+            Some("https://example.test/icon.png")
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// 不安全的 icon 不能落盘（只丢图标，不拦安装）。
+    #[test]
+    fn install_不安全图标不落盘() {
+        let (roots, home) = tmp_roots("icon-bad");
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let mut req = stdio_req("badicon", None);
+        req.icon = Some("javascript:alert(1)".into());
+        let _ = install(&mgr, &roots, req);
+
+        let path = roots.mcp().join("badicon.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("javascript:"), "坏图标不能落盘：\n{text}");
+        assert!(!text.contains("icon = "), "坏图标不该写 icon 行：\n{text}");
+        let (cfg, warnings) = crate::mcp::loader::read_raw(&path, None).unwrap();
+        assert!(cfg.icon.is_none());
+        assert!(
+            warnings.is_empty(),
+            "落盘文件里没有坏 icon ⇒ 读回也不该有 warning：{warnings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// ⭐ update 读盘原样保留 icon —— 「设置」改个名字不能把安装时的图标抹掉。
+    #[test]
+    fn update_保留已有图标() {
+        let (roots, home) = tmp_roots("icon-update");
+        let icon = Icon::parse_src("https://example.test/icon.png").unwrap();
+        let cfg = McpServerConfig {
+            icon: Some(icon.clone()),
+            dgc_credential: false,
+            owner: None,
+            enabled: true,
+            id: "keepicon".into(),
+            name: "旧名字".into(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".into(),
+                args: vec![],
+                env: vec![],
+            },
+        };
+        super::super::loader::write_config_atomic(&cfg, &roots).unwrap();
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let req = UpdateRequest {
+            id: "keepicon".into(),
+            name: Some("新名字".into()),
+            transport: cfg.transport.clone(),
+        };
+        let _ = update(&mgr, &roots, req); // 握手失败无妨，盘上已经写成新名字
+        let path = roots.mcp().join("keepicon.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("新名字"), "名字没改到盘上：\n{text}");
+        let (back, _) = crate::mcp::loader::read_raw(&path, None).unwrap();
+        assert_eq!(back.icon, Some(icon), "update 把 icon 抹掉了：\n{text}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
@@ -1561,6 +1700,7 @@ mod remove_tests {
     fn install_one(roots: &Roots, short: &str, owner: Option<&str>) -> Arc<Mutex<McpManager>> {
         let mgr = Arc::new(Mutex::new(McpManager::new()));
         let req = InstallRequest {
+            icon: None,
             dgc_credential: false,
 
             short: short.into(),
@@ -1705,6 +1845,7 @@ mod remove_tests {
         mgr.lock()
             .unwrap()
             .register(McpServerConfig {
+                icon: None,
                 dgc_credential: false,
 
                 enabled: true,
@@ -1753,6 +1894,7 @@ mod remove_tests {
 
         // 再装一次同名
         let req = InstallRequest {
+            icon: None,
             dgc_credential: false,
 
             short: "re".into(),

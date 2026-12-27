@@ -25,7 +25,8 @@
  * ⚠️ 一个 server 只有一条 UI 工具时，卡片名字用 **server 的名字**（用户认的是它）；
  *    多条时带上工具名，不然两个条目同名、tab 上分不清。
  *
- * ⚠️ **不编名字/图标**：`badge` 取名字第一个字（MCP App 没有可用的图标来源），
+ * ⚠️ **不编名字/图标**：`iconUrl` 取图标（`tool.icons` → `server.icons` → toml 兜底，
+ *    经 `safeIconSrc` 同一道安全筛）；都没有才退 `badge` 首字。
  *    `src` 写「serverId · 工具名」—— 全部来自真数据。
  *
  * ⭐ 副行（`desc`）用**入口工具自己报的 `description`** —— 首行、有就填。
@@ -53,7 +54,7 @@
  *    不靠 MCP 的 entrypoints 声明。
  */
 
-import type { McpServerView } from "$lib/ipc/contract";
+import type { McpIcon, McpServerView } from "$lib/ipc/contract";
 import type { Workbench } from "./model";
 
 /** MCP App 的工作台 id —— **不是 URL**，只用于 tab / 目录键。 */
@@ -97,6 +98,32 @@ function firstGlyph(s: string): string {
 }
 
 /**
+ * 图标 URL 的安全筛 —— 镜像 Rust `domain::mcp::Icon::is_safe_uri`（唯一判据在那边，
+ * 前端这一步是渲染前的纵深防御：只放 `https:`（不带 userinfo）/ `data:image/`）。
+ * 不合格的返回 `undefined`（不编默认图标）。
+ */
+export function safeIconSrc(src: unknown): string | undefined {
+  if (typeof src !== "string") return undefined;
+  const s = src.trim();
+  const lower = s.toLowerCase();
+  if (lower.startsWith("data:")) return lower.slice(5).startsWith("image/") ? s : undefined;
+  if (lower.startsWith("https://")) {
+    const authority = s.slice(8).split("/")[0] ?? "";
+    return authority && !authority.includes("@") ? s : undefined;
+  }
+  return undefined;
+}
+
+/** 从一串 icons 里挑第一张安全的（保序；全坏 ⇒ undefined） */
+function iconOfIcons(icons: McpIcon[] | undefined): string | undefined {
+  for (const ic of icons ?? []) {
+    const src = safeIconSrc(ic?.src);
+    if (src) return src;
+  }
+  return undefined;
+}
+
+/**
  * 工具说明的**首行**（空 / 空白 ⇒ `undefined`）。
  *
  * ⚠️ 只取首行：create_view 的 description 是三行（后面两行是给模型看的调用建议），
@@ -126,10 +153,14 @@ function buildWorkbenches(servers: McpServerView[], onlyEntrypoints: boolean): W
     const multi = tools.length > 1;
     for (const t of tools) {
       const display = multi ? `${s.name} · ${t.name}` : s.name;
+      // 优先级：工具自己的 icons → server 自报 icons / toml 兜底（view_of 已合并）
+      const iconUrl = iconOfIcons(t.icons) ?? iconOfIcons(s.icons);
       out.push({
         id: mcpAppId(s.id, t.name),
         name: display,
         badge: firstGlyph(s.name || s.id),
+        // 有安全图标才带 iconUrl；没有就不写键，渲染退首字 badge
+        ...(iconUrl ? { iconUrl } : {}),
         // 来源条：技术标识（serverId · 工具名）—— 一眼看出是哪个 server 的哪个入口
         src: `${s.id} · ${t.name}`,
         // 副行：入口工具自己的说明首行（没给 ⇒ undefined ⇒ 退回 src）
@@ -190,6 +221,8 @@ export type ToolLauncherGroup = {
   serverId: string;
   serverName: string;
   badge: string;
+  /** ⭐ server 图标 URL（安全筛过；没有就退 `badge` 首字） */
+  iconUrl?: string;
   tools: ToolLauncherTool[];
 };
 
@@ -233,11 +266,13 @@ export function mcpToolLaunchers(servers: McpServerView[]): ToolLauncherGroup[] 
     if (s.status !== "ready") continue; // 没起来 ⇒ 没有 tools/list ⇒ 不知道有哪些工具
     const tools = uiToolsOf(s).filter((t) => !isEntrypointTool(t) && agentCallable(t));
     if (tools.length === 0) continue;
+    const iconUrl = iconOfIcons(s.icons);
     out.push({
       id: `tool-launcher:${s.id}`,
       serverId: s.id,
       serverName: s.name || s.id,
       badge: firstGlyph(s.name || s.id),
+      ...(iconUrl ? { iconUrl } : {}),
       tools: tools.map((t) => ({
         name: t.name,
         desc: firstLine(t.description),

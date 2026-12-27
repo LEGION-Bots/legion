@@ -100,6 +100,13 @@ export type Workbench = {
    * 不一定给得出图标，那条路才用得上它。
    */
   badge?: string;
+  /**
+   * ⭐ **外部 MCP App 的图标 URL**（`https:` / `data:image/`，见 `catalog.ts` 的安全筛）。
+   *
+   * 跟 `icon`（内建 lucide `Component`）互斥；渲染优先级：
+   * `icon`（内建）→ `iconUrl`（MCP App）→ `badge`（首字降级）。
+   */
+  iconUrl?: string;
   /** 来源条文字（MCP App 标识）。⚠️ 内建 app 走 `srcKey`（t()），同 `name` */
   src?: string;
   /** 内建 app 来源条文字的 i18n key（`dock.catalog.*`，#1555） */
@@ -815,12 +822,12 @@ export function labelOfTab(tab: Tab, apps: Workbench[], blankLabel: string): str
  * |---|---|
  * | blank | `null`（不编占位字符） |
  * | doc | **后缀大写**（`PDF` / `MD` / `PNG`）—— 五个 doc tab 都写「文」的话它就没用了 |
- * | app | app 的 `badge` —— ⚠️ **只在没有 `icon` 时的降级**，见 `iconOfTab` |
+ * | app | app 的 `badge` —— ⚠️ **只在没有 `icon` / `iconUrl` 时的降级**，见 `iconOfTab` / `iconUrlOfTab` |
  *
  * ⚠️ 超过 4 个字符的后缀截掉（`tar.gz` ⇒ `GZ` 已经够）；
  * 没后缀的给 `?`，**不是空**：空着的 Badge 会让人以为布局坏了。
  *
- * ⚠️ **渲染处必须先问 `iconOfTab`**，有图标就画图标。两个都问才是完整判据：
+ * ⚠️ **渲染处必须先问 `iconOfTab` / `iconUrlOfTab`**，有图标就画图标。两个都问才是完整判据：
  * 只看这个函数会漏掉「有 icon 的 app」——那个字本来就不该再画出来。
  */
 export function badgeOfTab(tab: Tab, apps: Workbench[]): string | null {
@@ -857,5 +864,26 @@ export function iconOfTab(tab: Tab, apps: Workbench[]): Component | null {
       return null;
     case "app":
       return apps.find((a) => a.id === target.appId)?.icon ?? null;
+  }
+}
+
+/**
+ * tab 上那个 **图片 URL 图标**（外部 MCP App 才有）。
+ *
+ * | tab | 结果 |
+ * |---|---|
+ * | app | app 的 `iconUrl`；没有就 `null`（降级到 `iconOfTab` / `badgeOfTab`） |
+ * | doc / blank | `null` |
+ *
+ * 跟 `iconOfTab` 同一个理由呆在纯函数里；app 不在目录里 ⇒ `null`（不编默认图标）。
+ */
+export function iconUrlOfTab(tab: Tab, apps: Workbench[]): string | null {
+  const target = tab.target;
+  switch (target.kind) {
+    case "blank":
+    case "doc":
+      return null;
+    case "app":
+      return apps.find((a) => a.id === target.appId)?.iconUrl ?? null;
   }
 }

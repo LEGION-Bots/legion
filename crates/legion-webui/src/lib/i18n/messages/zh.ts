@@ -2694,6 +2694,8 @@ export const zh = {
       "注册表标注：鉴权 " + auth + "（仅参考，实际以连接结果为准）",
     installPromptDgcCredentialNote:
       "这个 server 要带 dgc 凭据装：安装时传 dgcCredential: true（不传就不注 X-DGC-Credential）。",
+    installPromptIconNote: (url: string) =>
+      "图标：" + url + " —— 安装时把它原样传给 icon 参数（写进 mcp toml，右栏 MCP App 在 server 没自报图标时显示）。",
     /** 选「公共」时追加的那段：点名装到公共 */
     installPromptPublicNote: "装到公共（所有 agent 共用一份配置）。",
     /** 题词态的「装给」说明 */

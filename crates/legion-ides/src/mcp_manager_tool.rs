@@ -801,6 +801,7 @@ impl LegionMcpTool {
         let dgc_credential = read_bool(args, "dgcCredential")?;
 
         let req = legion_core::mcp::install::InstallRequest {
+            icon: args.get("icon").and_then(|v| v.as_str()).map(String::from),
             short: short.clone(),
             name: args.get("name").and_then(|v| v.as_str()).map(String::from),
             owner,
@@ -1930,6 +1931,7 @@ mod tests {
     #[test]
     fn to_toml_写owner() {
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: Some("t1".to_string()),
@@ -1954,6 +1956,7 @@ mod tests {
     #[test]
     fn to_toml_公共时不写owner() {
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -2229,6 +2232,7 @@ mod tests {
     /// 在盘上写一份配置（模拟「装过」）。
     fn rm_write_cfg(path: &std::path::Path, short: &str, owner: Option<&str>) {
         let cfg = McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: owner.map(String::from),
@@ -2409,6 +2413,7 @@ mod tests {
         {
             let mut mgr = tool.manager.lock().unwrap();
             mgr.register(McpServerConfig {
+                icon: None,
                 dgc_credential: false,
 
                 owner: Some("t2".to_string()),
@@ -2506,6 +2511,7 @@ mod tests {
 
         let mut mgr = McpManager::new();
         mgr.register(McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,

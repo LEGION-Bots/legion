@@ -484,6 +484,7 @@ async fn 停用的_server_不能_attach() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -537,6 +538,7 @@ async fn 没有_agent_身份时_attach_报错() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -653,6 +655,7 @@ fn start_probe(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -716,6 +719,7 @@ async fn list_没起来的_server_三个字段都是_null() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -781,6 +785,7 @@ fn register_public_switchable(manager: &Arc<Mutex<McpManager>>, id: &str, enable
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: None,
@@ -963,6 +968,7 @@ fn register_private(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&s
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: owner.map(String::from),
@@ -997,6 +1003,7 @@ fn register_private_runnable(manager: &Arc<Mutex<McpManager>>, id: &str, owner: 
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: owner.map(String::from),
@@ -1187,6 +1194,7 @@ fn register_owned(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&str
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: owner.map(String::from),
@@ -1472,6 +1480,7 @@ async fn attach_别人的完整id要说清是别人的() {
     {
         let mut m = manager.lock().unwrap();
         let cfg = legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             enabled: true,
@@ -1662,6 +1671,7 @@ fn register_probe(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: Some("t1".to_string()),
@@ -2081,6 +2091,7 @@ fn register_probe_owned(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: owner.map(String::from),
@@ -2201,6 +2212,7 @@ fn 起一个_server(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: Some(owner.to_string()),
@@ -2401,6 +2413,7 @@ fn 起一个会挂住的_server(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: Some(owner.to_string()),
@@ -2453,6 +2466,7 @@ fn 起一个会挂住的_server_带标记(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: Some(owner.to_string()),
@@ -2813,6 +2827,7 @@ fn 起一个被停用的_server(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            icon: None,
             dgc_credential: false,
 
             owner: Some(owner.to_string()),
