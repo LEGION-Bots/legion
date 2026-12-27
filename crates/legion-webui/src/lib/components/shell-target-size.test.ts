@@ -14,23 +14,26 @@
  *   | verify_reduced_motion | FAIL：reduce 下 39 个元素仍在动（live 复测 40，侧栏占 18） |
  *   | slop_tells（elevation） | MED：整页一种 shadow 档 —— 启发式，**不改**（见 §3） |
  *
- * ## 修法（全部在壳层：App.svelte + app.css，不碰 ui/** / board/**）
+ * ## 修法（壳层：App.svelte + app.css；不碰 ui/** / board/**）
  *
  * 1. 两个 `Sidebar.GroupAction`（新建部门 / 新建伙伴）加 `size-6` → 20→24
  * 2. `Sidebar.Rail` 加 `w-6 ltr:translate-x-0 rtl:translate-x-0 after:start-2` → 16×900 → 24×900
  *    （⚠️ translate 那两颗不能少：组件自带 `-translate-x-1/2`，只加 `w-6` 会把 rail
  *     往左推 12px —— 实测盖住「新建伙伴」按钮中心，按钮点不动）
- * 3. app.css：`@media (prefers-reduced-motion: reduce) { [data-slot="sidebar"] * { transition-duration: 0s !important } }`
- *    —— 侧栏那 18 个 transition 全来自 ui/sidebar 的 shadcn 默认类，在壳这边一刀兜住。
- *    选择器只用 `data-slot="sidebar"`（根），**不能**写到 `sidebar-wrapper`（那是内容区祖先）。
+ * 3. app.css 一条**全站** reduce 块：
+ *    `@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0s !important } }`
+ *    —— 起初只写了 `[data-slot="sidebar"] *`（盖住侧栏 18 个）；paxc 实测 todo 页还有 80 个
+ *    （ui/button 的 transition-all、badge、toggle、progress、switch、tabs-trigger、
+ *    tooltip-trigger、chevron…）。`transition-all` 在 ui/ 里 7 个文件都有，逐个改 vendored
+ *    不值 → 走 paxc 建议的全局一刀。**不动 animation**（.agent-ring-busy / .proc-pill-edge
+ *    已有各自的 reduce 块）。
  *
  * ## ⚠️ 它测不到什么（别拿它当验收）
  *
  * · **测不到真的 24×24** —— 这里只是源码文本级断言（类名在不在）；真渲染的
  *   `getBoundingClientRect` 靠 kit gate 或浏览器量（PR 里贴了前后读数）。
- * · **测不到 22 个剩余的 transition** —— 它们不在壳层（见 EXTERNAL 注释）：
- *   18 个来自 `ui/button` 的 `transition-all`，4 个来自 `BoardTodoPane.svelte:185` 的
- *   旋转 chevron。归 paxc / cet，本 PR 不动。
+ * · **测不到 reduce 下真的没动** —— 文本断言只保证那条块还在；「40→0 / 80→0」是 kit 的
+ *   `verify_reduced_motion` 打快照量的（要真跑）。
  * · **测不到 elevation** —— `slop_tells` 那条是静态快照（无浮层）的启发式 MED，
  *   面板里已有多档 shadow token（--shadow-pop/card/side/seg/knob）；不该为了过探针造假层级。
  *
@@ -83,24 +86,21 @@ describe("#1793 壳层 · target-size（WCAG 2.5.8 ≥ 24px）", () => {
   });
 });
 
-describe("#1793 壳层 · prefers-reduced-motion", () => {
-  it("app.css 有一条 reduce 块把 [data-slot=sidebar] 下的 transition 压到 0", () => {
-    const idx = CSS.indexOf('[data-slot="sidebar"] *');
-    expect(idx, "找不到侧栏 reduce 规则").toBeGreaterThan(-1);
-    // 它必须落在 @media (prefers-reduced-motion: reduce) 块里（往前找最近的 @media）
-    const before = CSS.slice(0, idx);
-    const lastMedia = before.lastIndexOf("@media");
-    expect(lastMedia).toBeGreaterThan(-1);
-    const mediaLine = CSS.slice(lastMedia, CSS.indexOf("{", lastMedia));
-    expect(mediaLine).toContain("prefers-reduced-motion");
-    expect(mediaLine).toContain("reduce");
-    // 块内声明
-    const block = CSS.slice(CSS.indexOf("{", idx), CSS.indexOf("}", CSS.indexOf("{", idx)) + 1);
+describe("#1793 · prefers-reduced-motion（app.css 的全局 reduce 块）", () => {
+  /** 最后一个 reduce 的 @media 块（我们那条在文件里排最后）—— 截到它的闭合大括号为止。 */
+  const at = CSS.lastIndexOf("@media (prefers-reduced-motion: reduce)");
+  const tail = at > -1 ? CSS.slice(at) : "";
+  const block = tail.slice(0, tail.indexOf("\n}") + 2);
+
+  it("有一条 reduce 块：*, *::before, *::after 的 transition-duration 压到 0", () => {
+    expect(at, "找不到 prefers-reduced-motion: reduce 的 @media").toBeGreaterThan(-1);
+    expect(block).toMatch(/\*,\s*\*::before,\s*\*::after\s*\{/);
     expect(block).toContain("transition-duration: 0s !important");
   });
 
-  it("范围不能写到 sidebar-wrapper（那是内容区的祖先，会罩住全站）", () => {
-    expect(CSS).not.toContain('sidebar-wrapper"] *');
-    expect(CSS).not.toMatch(/\[data-slot="sidebar-wrapper"\][^;{]*\{/);
+  it("不动 animation（.agent-ring-busy / .proc-pill-edge 已有自己的 reduce 块）", () => {
+    // 别把 animation-duration / animation 写进这条全局块 —— 会把靠 animation 撑着的静态状态清掉
+    const body = block.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(body).not.toMatch(/animation/);
   });
 });

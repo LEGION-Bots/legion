@@ -947,23 +947,30 @@ body {
   }
 }
 
-/* ════════ 侧栏（壳）—— 系统「减少动态效果」时停掉 transition ════════ */
+/* ════════ 系统「减少动态效果」—— 全站 transition 一刀停 ════════ */
 /**
- * #1793 · `verify_reduced_motion`：在 `prefers-reduced-motion: reduce` 下，侧栏里还有 18 个
- * 元素带着 CSS transition，全部来自 `ui/sidebar` 的 shadcn 默认类：
- *   · sidebar-container `transition-[left,right,width]`（收起/展开时会滑）
- *   · sidebar-menu-button / sidebar-group-label / sidebar-group-action / sidebar-menu-action
- *   · sidebar-rail `transition-all`
- * 它们在 ui/sidebar 里（组件区，不属本层），所以在壳这边一刀兜住：
- * 只把 `transition-duration` 压到 0 —— 注意是「缩短到 0」不是改 `transition-property: none`
- * （见到 transition 本身就当「还在动」的探针会跟着听不到）；不动 `animation`，侧栏里没有
- * 需要停的 animation。
+ * #1793 · `verify_reduced_motion`：reduce 下还在 transition 的元素不止壳层 ——
+ * 侧栏 18（ui/sidebar 的默认类）+ `ui/button` 的 base `transition-all`（board 里所有
+ * `<Button>`）+ badge / toggle / progress / switch / tabs-trigger / sidebar-rail 的
+ * `transition-all` + tooltip-trigger 的 width/height/padding + BoardTodoPane chevron 的
+ * transition-transform ……（paxc 在 todo 页用 CDP 探针量：reduce 下 80 个，注入这条后 80 → 0）。
  *
- * 选择器用 `data-slot="sidebar"`（sidebar.svelte 根节点固定带），**不能**写到
- * `sidebar-wrapper` —— 那个 wrapper 也是内容区的祖先，会把全站罩进来。
+ * 为什么不逐个改 vendored 组件：`transition-all` 在 ui/ 里 7 个文件都有（只改 button 落不完），
+ * 而且会赔上 `active:translate-y-px` 那种按压位移的观感 —— 为一条闸门不值（paxc 的意见）。
+ * 所以跟 `verify_reduced_motion` 的建议 B 一致：一条全局 reduce 块，把 `transition-duration`
+ * 压到 0（**不动 `animation`**：`.agent-ring-busy` / `.proc-pill-edge` 等已有各自的 reduce 块，
+ * 写 `animation-duration` 会把靠 animation 撑着的静态状态清掉）。
+ *
+ * ⚠️ 用 `transition-duration: 0s` 不写 `transition-property: none` 的取舍：
+ *    探针读 computed transitionProperty / Duration（`tMs > 0.1 && MOTION_PROPS.test(tProps)`），
+ *    两种都能过；duration 0 更直白，也知道是哪一处把它停了。
+ * ⚠️ 别只挑 `[data-slot="sidebar"] *`（本 PR 早先的写法）—— 只盖得住 18/40，剩下 22 个
+ *    在 ui/button 与 BoardTodoPane 里；而且那份选择器要背「不能写 sidebar-wrapper」的坑。
  */
 @media (prefers-reduced-motion: reduce) {
-  [data-slot="sidebar"] * {
+  *,
+  *::before,
+  *::after {
     transition-duration: 0s !important;
   }
 }
