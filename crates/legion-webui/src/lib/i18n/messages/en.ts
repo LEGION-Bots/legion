@@ -1005,7 +1005,8 @@ export const en: Messages = {
     signatureMenuEmpty: "Signature…",
     signatureDialogTitle: "Work signature",
     signatureDialogHint:
-      "One line about how you are right now — partners see it (as user_signature in their perception). It does not change your Present / Away status.",
+      "One line about how you are right now — partners see it. It doesn't change your Present / Away status.",
+    signatureOptionNone: "No signature",
     signatureClear: "Clear signature",
     signatureEditList: "Edit list",
     signatureDoneEdit: "Done",

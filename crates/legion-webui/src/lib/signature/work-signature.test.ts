@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { zh } from "../i18n/messages/zh";
+import { en } from "../i18n/messages/en";
 import {
   addPresetToList,
   createWorkSignatureStore,
@@ -135,5 +137,24 @@ describe("store", () => {
     h.throwing.add("setWorkSignature");
     await expect(s.setSignature("在忙")).rejects.toThrow();
     h.throwing.clear();
+  });
+});
+
+/**
+ * 界面文案不透内部术语（2026-12-27，煊：工作签名不要在界面里透露太多内部术语）。
+ *
+ * 截图里圈的是那句副标题里的「（感知里一行 user_signature）」——
+ * 用户看到的应该是人话，不是感知键名。
+ */
+describe("文案去术语化", () => {
+  it("工作签名弹窗的说明不说 user_signature / 感知", () => {
+    for (const hint of [zh.settings.signatureDialogHint, en.settings.signatureDialogHint]) {
+      expect(hint).not.toMatch(/user_signature|user_presence|perception|感知/i);
+    }
+  });
+
+  it("「空签名」两语言都有非空文案（默认项）", () => {
+    expect(zh.settings.signatureOptionNone.trim()).not.toBe("");
+    expect(en.settings.signatureOptionNone.trim()).not.toBe("");
   });
 });

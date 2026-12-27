@@ -1539,8 +1539,8 @@ export const zh = {
     signatureMenuLabel: (sig: string) => `签名：${sig}`,
     signatureMenuEmpty: "签名…",
     signatureDialogTitle: "工作签名",
-    signatureDialogHint:
-      "写一句你现在的状态 —— 伙伴看得到（感知里一行 user_signature）。它不改你的「在场 / 离开」。",
+    signatureDialogHint: "写一句你现在的状态 —— 伙伴看得到。它不改你的「在场 / 离开」。",
+    signatureOptionNone: "空签名",
     signatureClear: "清除签名",
     signatureEditList: "编辑备选",
     signatureDoneEdit: "完成",
