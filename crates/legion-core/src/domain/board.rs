@@ -3,19 +3,17 @@
 //! 这里只有**数据形状**：零 IO、不认识 SQLite、不认识 Tauri。
 //! SQL 在 [`crate::board`]（同一个名字、上一层）。
 //!
-//! ## 一张表四种帖子
+//! ## 一张表四种帖子（`kind` 只管**显示**，不管行为）
 //!
 //! | `kind` | 是什么 | 谁写的 |
 //! |---|---|---|
 //! | [`PostKind::Charter`] | 章程 —— 置顶块 | 谁都能写（v5 无硬门） |
 //! | [`PostKind::Notice`] | 公告 —— 置顶 | 谁都能写（v5 无硬门） |
-//! | [`PostKind::Propose`] | 提议（待拍板） | agent / 用户 |
-//! | [`PostKind::Reply`] | 回复（只挂在 propose 下） | 本 section 的 agent / 用户 |
+//! | [`PostKind::Propose`] | 帖（帖流里的一条） | agent / 用户 |
+//! | [`PostKind::Reply`] | 回复（挂在任意一条**顶层帖**下；回复不能当父帖） | 本 section 的 agent / 用户 |
 //!
-//! ## ⚠️ 枚举存**码**，显示层翻中文
-//!
-//! `evidence` 存 `verified` / `inferred` / `unverified`，不存 `核过` / `推演` / `未核`
-//! （v5.1，CET 提）：显示层要 i18n，库里存中文就多一层反查。
+//! ⭐ 2026-12-27「propose 贴吧化」：`kind` 只决定摆在哪一区，**不决定能不能回 /
+//! 叫醒谁 / 有没有水位**。正文里的 `@` 是唯一的叫醒规则（见 `board_notify`）。
 
 use serde::{Deserialize, Serialize};
 
@@ -48,48 +46,9 @@ impl PostKind {
             _ => None,
         }
     }
-
-    /// 能不能在它下面回帖（V7：只有 `propose` 可回；`charter` / `notice` 不可回）。
-    pub fn replyable(self) -> bool {
-        matches!(self, Self::Propose)
-    }
 }
 
 impl std::fmt::Display for PostKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// 一条 propose 的「证据强度」。**agent 写的 propose 必填**（v5.1：存码）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Evidence {
-    Verified,
-    Inferred,
-    Unverified,
-}
-
-impl Evidence {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Verified => "verified",
-            Self::Inferred => "inferred",
-            Self::Unverified => "unverified",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "verified" => Some(Self::Verified),
-            "inferred" => Some(Self::Inferred),
-            "unverified" => Some(Self::Unverified),
-            _ => None,
-        }
-    }
-}
-
-impl std::fmt::Display for Evidence {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
@@ -230,7 +189,7 @@ pub struct BoardPost {
     pub id: String,
     pub section_id: String,
     pub kind: PostKind,
-    /// `kind = reply` 时指它回的那条 propose。
+    /// `kind = reply` 时指它回的那条顶层帖。
     pub reply_to: Option<String>,
     /// per-section 单调（读游标用）。
     pub seq: i64,
@@ -238,15 +197,6 @@ pub struct BoardPost {
     pub author_id: String,
     pub title: String,
     pub body: String,
-    // ── propose 专用（其它 kind 为 None）──
-    pub wish: Option<String>,
-    pub why: Option<String>,
-    pub evidence: Option<Evidence>,
-    pub scope: Option<String>,
-    pub ask: Option<String>,
-    pub cost: Option<String>,
-    /// 引用（自由文本，可选）。
-    pub refs: Vec<String>,
     // ── 生命周期（只有 propose 用；其它 kind 恒 open）──
     pub state: PostState,
     pub decided_by: Option<String>,
@@ -260,8 +210,6 @@ pub struct BoardPost {
     pub supersedes: Option<String>,
     pub valid_until: Option<String>,
     pub review_by: Option<String>,
-    /// notice 专用：1 = 叫醒本 section 全员（v5：谁都能标）。
-    pub urgent: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -280,30 +228,13 @@ pub struct BoardPostInput {
     #[serde(default)]
     pub body: String,
     #[serde(default)]
-    pub wish: Option<String>,
-    #[serde(default)]
-    pub why: Option<String>,
-    #[serde(default)]
-    pub evidence: Option<Evidence>,
-    #[serde(default)]
-    pub scope: Option<String>,
-    /// 请谁拍板 —— 不传：有领队 → 领队，没领队 → `user`（V12′）。
-    #[serde(default)]
-    pub ask: Option<String>,
-    #[serde(default)]
-    pub cost: Option<String>,
-    #[serde(default)]
-    pub refs: Vec<String>,
-    #[serde(default)]
-    pub urgent: bool,
-    #[serde(default)]
     pub valid_until: Option<String>,
     #[serde(default)]
     pub review_by: Option<String>,
     /// charter / notice 改版：指向上一版。
     #[serde(default)]
     pub supersedes: Option<String>,
-    /// `kind = reply` 时必填：回哪条 propose。
+    /// `kind = reply` 时必填：回哪条顶层帖。
     #[serde(default)]
     pub reply_to: Option<String>,
 }
@@ -315,8 +246,6 @@ pub struct NoticeEditInput {
     pub title: String,
     #[serde(default)]
     pub body: String,
-    #[serde(default)]
-    pub urgent: bool,
     #[serde(default)]
     pub valid_until: Option<String>,
     #[serde(default)]
@@ -344,56 +273,55 @@ pub struct Thread {
     pub replies: Vec<BoardPost>,
 }
 
-/// 读游标（`board_read` 的一行）—— **两列，不是一个 `last_seq`**（v5.1，CET 提）。
+/// 读游标（`board_read` 的一行）—— **一列 `last_seq`**（2026-12-27 贴吧化）。
 ///
-/// ## ⚠️ 为什么必须拆两列
+/// 读到哪了：`seq > last_seq` 的帖算没读过。
 ///
-/// 一个水位会被「读了别人 propose 下的一条 reply」顺手推高 ⇒
-/// 「新 propose」那一段计数被一起归零，而那条 propose 根本没看过。
+/// ## ⚠️ 单水位的语义（李维斯 2026-12-27 拍板认下）
+///
+/// 读一条 reply 会把 `seq` 更低的未读顶层帖**一起吞掉** ——
+/// v5.1「两列不串味」的判据**作废**。这个行为由 `board.rs` 的测试钉着。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadCursor {
     pub section_id: String,
     pub agent_id: String,
-    /// 新 propose 的水位（`seq > last_propose_seq` 的 propose）。
-    pub last_propose_seq: i64,
-    /// 「我的 propose 有新回复」的水位（只算 reply）。
-    pub last_reply_seq: i64,
+    /// 读到哪条 seq 了（只升不降）。
+    pub last_seq: i64,
     pub updated_at: String,
 }
 
 impl ReadCursor {
-    /// 从没读过（没有 `board_read` 行）时的零值 —— 两条水位都是 0。
+    /// 从没读过（没有 `board_read` 行）时的零值 —— `last_seq = 0`。
     pub fn empty(section_id: &str, agent_id: &str) -> Self {
         Self {
             section_id: section_id.to_string(),
             agent_id: agent_id.to_string(),
-            last_propose_seq: 0,
-            last_reply_seq: 0,
+            last_seq: 0,
             updated_at: String::new(),
         }
     }
 }
 
-/// 部门白板的三项计数 —— 感知块 `board_hint` 读数的**唯一**来源（V13）。
+/// 部门白板的**两项**计数 —— 感知块 `board_hint` 读数的**唯一**来源（V13）。
 ///
 /// ⚠️ **只有计数，没有标题 / 正文**（煊 v3 定：摘要里只报数，不注入帖子标题）。
-/// 三项全 0 ⇒ 整行 `board_hint` 不出现。
+/// 两项全 0 ⇒ 整行 `board_hint` 不出现。
+///
+/// 2026-12-27 贴吧化：三项 → 两项（`my_open_proposes` 去掉），水位两列 → 一列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HintCounts {
-    /// 我 authored、还没拍板（`state = 'open'`）的 propose 条数。
-    pub my_open_proposes: usize,
-    /// 我 authored 的 propose 里、有 `seq > last_reply_seq` 的 reply 的 —— **按 propose 条数**，不是回复条数。
+    /// 本部门里 `seq > last_seq` 的顶层帖（`propose`）条数 —— 「有未读帖」。
+    pub unread_posts: usize,
+    /// 我发的帖里、有 `seq > last_seq` 的 reply 的 —— **按帖条数**，不是回复条数。
     pub replied_to_mine: usize,
-    /// 本部门里 `seq > last_propose_seq` 的 propose 条数。
-    pub new_proposes: usize,
 }
 
 impl HintCounts {
-    /// 三项全 0 ⇒ 整行不出现（不是显示一行 0）。
+    /// 两项全 0 ⇒ 整行不出现（不是显示一行 0）。
     pub fn is_zero(&self) -> bool {
-        self.my_open_proposes == 0 && self.replied_to_mine == 0 && self.new_proposes == 0
+        self.unread_posts == 0 && self.replied_to_mine == 0
     }
 }
 
@@ -411,9 +339,6 @@ mod tests {
         ] {
             assert_eq!(PostKind::parse(k.as_str()), Some(k));
         }
-        for e in [Evidence::Verified, Evidence::Inferred, Evidence::Unverified] {
-            assert_eq!(Evidence::parse(e.as_str()), Some(e));
-        }
         for s in [
             PostState::Open,
             PostState::Accepted,
@@ -426,13 +351,5 @@ mod tests {
             assert_eq!(AuthorKind::parse(a.as_str()), Some(a));
         }
         assert_eq!(PostKind::parse("核过"), None, "存的是码不是中文");
-    }
-
-    #[test]
-    fn 只有_propose_可回复() {
-        assert!(PostKind::Propose.replyable());
-        assert!(!PostKind::Charter.replyable());
-        assert!(!PostKind::Notice.replyable());
-        assert!(!PostKind::Reply.replyable());
     }
 }

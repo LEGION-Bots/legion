@@ -181,8 +181,7 @@ pub fn board_create_post(
     let db = db_state.get()?;
     let author = Author::user();
     let post = board::create_post(db, &input, &author).map_err(err)?;
-    // ⭐ 跟 agent 工具走**同一份**出站规则（`board_notify`）——
-    //    之前这里漏了，界面发的 urgent 公告 / 带 ask 的 propose 都不叫醒人。
+    // ⭐ 跟 agent 工具走**同一份**出站规则（`board_notify`）：正文里 @ 到谁就叫醒谁。
     let notifier = legion_ides::board_notify::BoardNotify::new(db_state.arc()?);
     let _ = notifier.notify_post(&author, &post);
     to_json(post)
@@ -201,7 +200,7 @@ pub fn board_reply(
     let post = board::reply(db, &section_id, &post_id, &body, &author).map_err(err)?;
     // ⭐ 正文里 @ 了谁 ⇒ 同一份 `board_notify` 发传呼（跟 agent 的 reply 工具一致）。
     let notifier = legion_ides::board_notify::BoardNotify::new(db_state.arc()?);
-    let _ = notifier.notify_reply(&author, &post, "user");
+    let _ = notifier.notify_reply(&author, &post);
     to_json(post)
 }
 
@@ -242,8 +241,8 @@ pub fn board_decide(
     to_json(post)
 }
 
-/// 改一条公告 —— **版本 +1**；`urgent` 开关为准：勾了就叫醒本部门全员（除作者），
-/// 没勾就不发（跟新建公告同一套通知规则）。
+/// 改一条公告 —— **版本 +1**；叫醒规则跟发帖同一套（正文 `@` 到谁就叫醒谁），
+/// 但**只叫醒新加进来的 @** —— 老正文里已经有过的不再吵一遍。
 #[tauri::command]
 pub fn board_edit_notice(
     db_state: State<'_, TodoDb>,
@@ -252,12 +251,15 @@ pub fn board_edit_notice(
     input: NoticeEditInput,
 ) -> Result<serde_json::Value, String> {
     let db = db_state.get()?;
+    // 改之前先记下旧正文（给「只叫醒新的 @」对着比）
+    let old_body = board::post(db, &section_id, &post_id)
+        .map_err(err)?
+        .map(|p| p.body)
+        .unwrap_or_default();
     let post = board::edit_notice(db, &section_id, &post_id, &input).map_err(err)?;
-    if post.urgent {
-        let author = Author::user();
-        let notifier = legion_ides::board_notify::BoardNotify::new(db_state.arc()?);
-        let _ = notifier.notify_post(&author, &post);
-    }
+    let author = Author::user();
+    let notifier = legion_ides::board_notify::BoardNotify::new(db_state.arc()?);
+    let _ = notifier.notify_post_edit(&author, &old_body, &post);
     to_json(post)
 }
 

@@ -709,14 +709,6 @@ mod tests {
             kind: PostKind::Charter,
             title: title.into(),
             body: body.into(),
-            wish: None,
-            why: None,
-            evidence: None,
-            scope: None,
-            ask: None,
-            cost: None,
-            refs: vec![],
-            urgent: false,
             valid_until: None,
             review_by: None,
             supersedes: None,
@@ -725,20 +717,12 @@ mod tests {
     }
 
     fn propose_in(sid: &str) -> legion_core::domain::board::BoardPostInput {
-        use legion_core::domain::board::{BoardPostInput, Evidence, PostKind};
+        use legion_core::domain::board::{BoardPostInput, PostKind};
         BoardPostInput {
             section_id: sid.into(),
             kind: PostKind::Propose,
-            title: "提议".into(),
+            title: "帖".into(),
             body: "展开".into(),
-            wish: Some("我希望".into()),
-            why: Some("依据".into()),
-            evidence: Some(Evidence::Verified),
-            scope: None,
-            ask: None,
-            cost: None,
-            refs: vec![],
-            urgent: false,
             valid_until: None,
             review_by: None,
             supersedes: None,
@@ -790,8 +774,7 @@ mod tests {
         assert_eq!(b.charters[0].author, "agent:cet");
         assert_eq!(b.charters[0].title, "目标");
         assert_eq!(b.charters[0].body, "把白板做出来");
-        assert_eq!(b.hint.new_proposes, 1);
-        assert_eq!(b.hint.my_open_proposes, 0);
+        assert_eq!(b.hint.unread_posts, 1, "er 发的那条帖没读过");
         assert_eq!(b.hint.replied_to_mine, 0);
 
         // 用户写的另一条章程（改版带 supersedes；一份章程不变量下板上仍只 1 条）

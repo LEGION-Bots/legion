@@ -17,7 +17,8 @@
 //! |---|---|
 //! | 一 agent 一 section | `ux_board_section_member_agent`（+ 先查一次给可读的错） |
 //! | 只读 / 只写本 section | 仓储函数都带 `section_id` filter（V10） |
-//! | `reply` 只挂 `propose` | [`create_post_in`]（V7） |
+//! | 顶层帖（charter / notice / propose）都能回；**回复不能当父帖**（帖链只有两层） | [`create_post_in`] |
+//! | 未读水位**一列** `last_seq`（读一条 reply 会把 seq 更低的未读顶层帖一起吞掉 —— v5.1「两列不串味」判据作废） | [`hint_counts`] / [`advance_cursor`] |
 //! | 拍板落成一条回复（`[标签]文本`）；`accepted` 自动建一条 pending 待办；`rejected` 必带理由 | [`decide`]（P5） |
 //! | 公告可改（改一次 `version + 1`）/ 硬删；propose 硬删（连回复）；部门硬删（帖子/成员/水位，todo 不动） | [`edit_notice`] / [`delete_notice`] / [`delete_propose`] / [`delete_section`] |
 //! | 一条 charter / notice 改版只认一个「下一版」 | [`create_post_in`] |
@@ -34,8 +35,8 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::db::{Db, DbError};
 use crate::domain::board::{
-    Author, AuthorKind, BoardPost, BoardPostInput, BoardView, Evidence, HintCounts,
-    NoticeEditInput, PostKind, PostState, ReadCursor, Section, SectionView, Thread,
+    Author, AuthorKind, BoardPost, BoardPostInput, BoardView, HintCounts, NoticeEditInput,
+    PostKind, PostState, ReadCursor, Section, SectionView, Thread,
 };
 // ⚠️ 复用 todo 的那两个零依赖小工具（时间戳 id / RFC3339 时间）——
 //    不再抄一份（抄了就会有两套时间格式）。
@@ -46,7 +47,7 @@ use crate::todo;
 /// schema 版本 —— 加字段时 +1，并在 [`MIGRATIONS`] 里追加一段。
 pub const MODULE: &str = "board";
 /// ⚠️ 跟 `MIGRATIONS` 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// v1：四张表 + 索引（设计稿 v5.1 §2.4 / §3.3）。
 ///
@@ -140,7 +141,16 @@ const V3: &str = "
 ALTER TABLE board_post ADD COLUMN deleted_at TEXT;
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3)];
+/// v4（2026-12-27，propose 贴吧化）：未读水位两列 → 一列 `last_seq`。
+///
+/// - 加列 + 回填 `max(旧两列)`（现在 `board_read` 0 行，但不留直填 0 的隐患）
+/// - 旧两列**不 DROP**（同 v3 的 `deleted_at` 先例）：不再读、不再写
+const V4: &str = "
+ALTER TABLE board_read ADD COLUMN last_seq INTEGER NOT NULL DEFAULT 0;
+UPDATE board_read SET last_seq = MAX(last_propose_seq, last_reply_seq);
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4)];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -221,25 +231,9 @@ fn row_to_post(r: &Row<'_>) -> rusqlite::Result<BoardPost> {
     let state =
         PostState::parse(&state_s).ok_or_else(|| bad_value(format!("未知的 state：{state_s}")))?;
 
-    let evidence_s: Option<String> = r.get("evidence")?;
-    let evidence = match evidence_s.as_deref() {
-        None => None,
-        Some(s) => {
-            Some(Evidence::parse(s).ok_or_else(|| bad_value(format!("未知的 evidence：{s}")))?)
-        }
-    };
-
     let author_kind_s: String = r.get("author_kind")?;
     let author_kind = AuthorKind::parse(&author_kind_s)
         .ok_or_else(|| bad_value(format!("未知的 author_kind：{author_kind_s}")))?;
-
-    let refs_raw: Option<String> = r.get("refs")?;
-    let refs: Vec<String> = match refs_raw.as_deref() {
-        None => Vec::new(),
-        Some("") => Vec::new(),
-        Some(s) => serde_json::from_str(s)
-            .map_err(|e| bad_value(format!("refs 不是合法 JSON 数组：{e}（原文：{s}）")))?,
-    };
 
     Ok(BoardPost {
         id: r.get("id")?,
@@ -251,13 +245,6 @@ fn row_to_post(r: &Row<'_>) -> rusqlite::Result<BoardPost> {
         author_id: r.get("author_id")?,
         title: r.get("title")?,
         body: r.get("body")?,
-        wish: r.get("wish")?,
-        why: r.get("why")?,
-        evidence,
-        scope: r.get("scope")?,
-        ask: r.get("ask")?,
-        cost: r.get("cost")?,
-        refs,
         state,
         decided_by: r.get("decided_by")?,
         decided_at: r.get("decided_at")?,
@@ -267,7 +254,6 @@ fn row_to_post(r: &Row<'_>) -> rusqlite::Result<BoardPost> {
         supersedes: r.get("supersedes")?,
         valid_until: r.get("valid_until")?,
         review_by: r.get("review_by")?,
-        urgent: r.get::<_, i64>("urgent")? != 0,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
     })
@@ -890,8 +876,8 @@ fn read_post_in(
 /// | kind | 要求 |
 /// |---|---|
 /// | charter / notice | `title` / `body` 非空；`supersedes` 只能指同种帖子的当前版（版本 +1） |
-/// | propose | `title` / `body` / `wish` / `why` 非空；**agent 必填 `evidence`**；`ask` 缺省 → 领队 → `user`（V12′） |
-/// | reply | `reply_to` 必填，且指向**本部门**的一条 `propose`（V7）|
+/// | propose（帖） | `title` / `body` 非空 —— 跟 notice 一样，**没有别的必填**（2026-12-27 贴吧化） |
+/// | reply | `reply_to` 必填，且指向**本部门**的一条顶层帖（charter / notice / propose）；回复不能当父帖 |
 pub fn create_post(
     db: &Db,
     input: &BoardPostInput,
@@ -906,26 +892,20 @@ fn create_post_in(
     author: &Author,
 ) -> Result<BoardPost, BoardError> {
     let section_id = input.section_id.trim();
-    let section = section_in(c, section_id)?
-        .ok_or_else(|| BoardError::NotFound(format!("部门不存在：{section_id}")))?;
+    if section_in(c, section_id)?.is_none() {
+        return Err(BoardError::NotFound(format!("部门不存在：{section_id}")));
+    }
 
     let kind = input.kind;
     let mut title = input.title.trim().to_string();
     let body = input.body.trim().to_string();
 
-    // ── 按 kind 各自的要求 ──
+    // ── 按 kind 各自的要求（2026-12-27 贴吧化：只剩「形状」，没有内容必填）──
     let mut reply_to: Option<String> = None;
-    let mut wish: Option<String> = None;
-    let mut why: Option<String> = None;
-    let mut evidence: Option<Evidence> = None;
-    let mut scope: Option<String> = None;
-    let mut ask: Option<String> = None;
-    let mut cost: Option<String> = None;
     let mut version = 1i64;
     let mut supersedes: Option<String> = None;
     let mut valid_until: Option<String> = None;
     let mut review_by: Option<String> = None;
-    let mut urgent = false;
 
     match kind {
         PostKind::Reply => {
@@ -935,17 +915,14 @@ fn create_post_in(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    BoardError::Invalid("reply 必须带 reply_to（回哪条 propose）".into())
-                })?;
-            let target = post_in_section(c, section_id, target_id)?.ok_or_else(|| {
-                BoardError::NotFound(format!("这条 propose 不在本部门里：{target_id}"))
-            })?;
-            if !target.kind.replyable() {
-                return Err(BoardError::Invalid(format!(
-                    "reply 只能挂在 propose 下 —— 这是一条 {}（V7）",
-                    target.kind
-                )));
+                .ok_or_else(|| BoardError::Invalid("reply 必须带 reply_to（回哪条帖）".into()))?;
+            let target = post_in_section(c, section_id, target_id)?
+                .ok_or_else(|| BoardError::NotFound(format!("这条帖不在本部门里：{target_id}")))?;
+            // ⚠️ 不是 kind 闸：回复不能当父帖是**结构**约束（帖链只有两层：帖 → 回复）
+            if target.kind == PostKind::Reply {
+                return Err(BoardError::Invalid(
+                    "回复不能当父帖 —— 帖链只有两层（帖 → 回复）".into(),
+                ));
             }
             if body.is_empty() {
                 return Err(BoardError::Invalid("回复不能是空的".into()));
@@ -954,43 +931,14 @@ fn create_post_in(
         }
         PostKind::Propose => {
             if title.is_empty() {
-                return Err(BoardError::Invalid("propose 的 title 不能为空".into()));
+                return Err(BoardError::Invalid("帖的 title 不能为空".into()));
             }
             if body.is_empty() {
-                return Err(BoardError::Invalid("propose 的 body 不能为空".into()));
+                return Err(BoardError::Invalid("帖的 body 不能为空".into()));
             }
-            let wish_s = input.wish.as_deref().map(str::trim).unwrap_or("");
-            if wish_s.is_empty() {
-                return Err(BoardError::Invalid("propose 必填 wish（我希望……）".into()));
-            }
-            let why_s = input.why.as_deref().map(str::trim).unwrap_or("");
-            if why_s.is_empty() {
-                return Err(BoardError::Invalid("propose 必填 why（依据）".into()));
-            }
-            wish = Some(wish_s.to_string());
-            why = Some(why_s.to_string());
-
-            if author.kind == AuthorKind::Agent && input.evidence.is_none() {
-                return Err(BoardError::Invalid(
-                    "agent 发 propose 必填 evidence（verified / inferred / unverified）".into(),
-                ));
-            }
-            evidence = input.evidence;
-            scope = non_empty(input.scope.as_deref());
-            cost = non_empty(input.cost.as_deref());
-            // V12′：ask 缺省 = 有领队 → 领队，没领队 → user（缺省逻辑，不是门）
-            ask = match non_empty(input.ask.as_deref()) {
-                Some(a) => Some(a),
-                None => Some(
-                    section
-                        .lead_id
-                        .clone()
-                        .unwrap_or_else(|| "user".to_string()),
-                ),
-            };
             if input.supersedes.is_some() {
                 return Err(BoardError::Invalid(
-                    "supersedes 只给 charter / notice 用（propose 没有改版）".into(),
+                    "supersedes 只给 charter / notice 用（帖没有改版）".into(),
                 ));
             }
         }
@@ -1003,7 +951,6 @@ fn create_post_in(
             }
             valid_until = non_empty(input.valid_until.as_deref());
             review_by = non_empty(input.review_by.as_deref());
-            urgent = kind == PostKind::Notice && input.urgent;
 
             if let Some(old_id) = non_empty(input.supersedes.as_deref()) {
                 let old = post_in_section(c, section_id, &old_id)?.ok_or_else(|| {
@@ -1055,12 +1002,6 @@ fn create_post_in(
         }
     }
 
-    let refs_json = if input.refs.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(&input.refs).map_err(|e| BoardError::Invalid(e.to_string()))?)
-    };
-
     let now = now();
     let tx = c.unchecked_transaction()?;
     let seq: i64 = tx.query_row(
@@ -1070,14 +1011,14 @@ fn create_post_in(
     )?;
     let id = new_id();
 
+    // ⚠️ propose 的私有列（wish / why / evidence / scope / ask / cost / refs）与 urgent：
+    //    列还在库里（不 DROP，同 v3 `deleted_at` 先例），**新写入全 NULL / 0**。
     tx.execute(
         "INSERT INTO board_post (\
            id, section_id, kind, reply_to, seq, author_kind, author_id, \
-           title, body, wish, why, evidence, scope, ask, cost, refs, \
-           state, version, supersedes, valid_until, review_by, urgent, \
+           title, body, state, version, supersedes, valid_until, review_by, \
            created_at, updated_at) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,\
-                 'open',?17,?18,?19,?20,?21,?22,?23)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'open',?10,?11,?12,?13,?14,?15)",
         params![
             id,
             section_id,
@@ -1088,18 +1029,10 @@ fn create_post_in(
             author.id,
             title,
             body,
-            wish,
-            why,
-            evidence.map(|e| e.as_str()),
-            scope,
-            ask,
-            cost,
-            refs_json,
             version,
             supersedes,
             valid_until,
             review_by,
-            if urgent { 1i64 } else { 0i64 },
             now,
             now,
         ],
@@ -1116,13 +1049,6 @@ fn create_post_in(
         author_id: author.id.clone(),
         title,
         body,
-        wish,
-        why,
-        evidence,
-        scope,
-        ask,
-        cost,
-        refs: input.refs.clone(),
         state: PostState::Open,
         decided_by: None,
         decided_at: None,
@@ -1132,7 +1058,6 @@ fn create_post_in(
         supersedes,
         valid_until,
         review_by,
-        urgent,
         created_at: now.clone(),
         updated_at: now,
     })
@@ -1144,7 +1069,7 @@ fn non_empty(s: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 回一条 propose（[`create_post`] 的窄门：kind 写死 `reply`）。
+/// 回一条顶层帖（[`create_post`] 的窄门：kind 写死 `reply`）。
 pub fn reply(
     db: &Db,
     section_id: &str,
@@ -1157,14 +1082,6 @@ pub fn reply(
         kind: PostKind::Reply,
         title: String::new(),
         body: body.to_string(),
-        wish: None,
-        why: None,
-        evidence: None,
-        scope: None,
-        ask: None,
-        cost: None,
-        refs: Vec::new(),
-        urgent: false,
         valid_until: None,
         review_by: None,
         supersedes: None,
@@ -1385,12 +1302,12 @@ fn is_superseded(c: &Connection, post_id: &str) -> rusqlite::Result<bool> {
     Ok(taken.is_some())
 }
 
-/// 改一条公告（`title` / `body` / `urgent` / `validUntil` / `reviewBy`）。
+/// 改一条公告（`title` / `body` / `validUntil` / `reviewBy`）。
 ///
 /// - 只认 `notice`；旧版（被 supersedes 掉的）不许改 —— 改当前版
 /// - ⭐ P5（煊 2026-12-24）：改一次就是新的一版 —— **`version + 1`**
-/// - 叫醒不在这里：入口层（`board_edit_notice`）按 `urgent` 开关调 `notify_post`
-///   （开关勾了就发全员，没勾就不发 —— 新建、编辑同一套规则）
+/// - 叫醒不在这里：入口层（`board_edit_notice`）按正文 `@` 调 `notify_post_edit`
+///   （只叫醒新加进来的 @ —— 老正文里 @ 过的不会再吵一遍）
 pub fn edit_notice(
     db: &Db,
     section_id: &str,
@@ -1427,21 +1344,20 @@ fn edit_notice_in(
     if body.is_empty() {
         return Err(BoardError::Invalid("公告的 body 不能为空".into()));
     }
-    let urgent = input.urgent;
     let valid_until = non_empty(input.valid_until.as_deref());
     let review_by = non_empty(input.review_by.as_deref());
     let now = now();
 
+    // ⚠️ `urgent` 列不再写（v4 贴吧化：叫醒全员改正文 `@all`）
     c.execute(
         "UPDATE board_post SET \
-           title = ?2, body = ?3, urgent = ?4, valid_until = ?5, review_by = ?6, \
-           version = version + 1, updated_at = ?7 \
-         WHERE id = ?1 AND section_id = ?8",
+           title = ?2, body = ?3, valid_until = ?4, review_by = ?5, \
+           version = version + 1, updated_at = ?6 \
+         WHERE id = ?1 AND section_id = ?7",
         params![
             post_id,
             title,
             body,
-            if urgent { 1i64 } else { 0i64 },
             valid_until,
             review_by,
             now,
@@ -1451,7 +1367,6 @@ fn edit_notice_in(
 
     post.title = title;
     post.body = body;
-    post.urgent = urgent;
     post.valid_until = valid_until;
     post.review_by = review_by;
     post.version += 1;
@@ -1482,10 +1397,16 @@ fn delete_notice_in(c: &Connection, section_id: &str, post_id: &str) -> Result<b
             "这是旧版公告（已被新版取代）—— 删当前版".into(),
         ));
     }
-    let n = c.execute(
+    let tx = c.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM board_post WHERE section_id = ?1 AND reply_to = ?2",
+        params![section_id, post_id],
+    )?;
+    let n = tx.execute(
         "DELETE FROM board_post WHERE id = ?1 AND section_id = ?2",
         params![post_id, section_id],
     )?;
+    tx.commit()?;
     Ok(n > 0)
 }
 
@@ -1523,7 +1444,7 @@ fn delete_propose_in(c: &Connection, section_id: &str, post_id: &str) -> Result<
 
 // ─────────────────────── 读游标 board_read ───────────────────────
 
-/// 某个 agent 在这块板上的读游标（没有行 ⇒ 两条水位 0）。
+/// 某个 agent 在这块板上的读游标（没有行 ⇒ `last_seq` 0）。
 pub fn cursor(db: &Db, section_id: &str, agent_id: &str) -> Result<ReadCursor, DbError> {
     db.with(|c| cursor_in(c, section_id, agent_id).map_err(DbError::Sqlite))
 }
@@ -1531,16 +1452,15 @@ pub fn cursor(db: &Db, section_id: &str, agent_id: &str) -> Result<ReadCursor, D
 fn cursor_in(c: &Connection, section_id: &str, agent_id: &str) -> rusqlite::Result<ReadCursor> {
     let row = c
         .query_row(
-            "SELECT section_id, agent_id, last_propose_seq, last_reply_seq, updated_at \
+            "SELECT section_id, agent_id, last_seq, updated_at \
                FROM board_read WHERE section_id = ?1 AND agent_id = ?2",
             params![section_id, agent_id],
             |r| {
                 Ok(ReadCursor {
                     section_id: r.get(0)?,
                     agent_id: r.get(1)?,
-                    last_propose_seq: r.get(2)?,
-                    last_reply_seq: r.get(3)?,
-                    updated_at: r.get(4)?,
+                    last_seq: r.get(2)?,
+                    updated_at: r.get(3)?,
                 })
             },
         )
@@ -1548,25 +1468,19 @@ fn cursor_in(c: &Connection, section_id: &str, agent_id: &str) -> rusqlite::Resu
     Ok(row.unwrap_or_else(|| ReadCursor::empty(section_id, agent_id)))
 }
 
-/// 部门白板的三项计数（`board_hint` 的来源，V13）—— **只有数，不带任何标题**。
+/// 部门白板的**两项**计数（`board_hint` 的来源，V13）—— **只有数，不带任何标题**。
 ///
 /// | 计数 | 怎么算 |
 /// |---|---|
-/// | `my_open_proposes` | 我 authored、`state = 'open'` 的 propose 条数 |
-/// | `replied_to_mine` | 我 authored 的 propose 里，有 `seq > last_reply_seq` 的 reply 的 —— **按 propose 条数** |
-/// | `new_proposes` | 本 section 的 propose 里 `seq > last_propose_seq` 的条数 |
+/// | `unread_posts` | 本 section 的顶层帖（`propose`）里 `seq > last_seq` 的条数 |
+/// | `replied_to_mine` | 我 authored 的帖里，有 `seq > last_seq` 的 reply 的 —— **按帖条数** |
 ///
-/// ⚠️ 两条水位分开（`last_propose_seq` / `last_reply_seq`）—— 一个水位会串味（v5.1）。
+/// ⚠️ **一列水位 `last_seq`**（2026-12-27 贴吧化）：读一条 reply 会把 `seq` 更低的
+/// 未读顶层帖一起吞掉 —— v5.1「两列不串味」的判据**作废**（李维斯拍板认下，
+/// 行为由测试钉着）。
 pub fn hint_counts(db: &Db, section_id: &str, agent_id: &str) -> Result<HintCounts, DbError> {
     db.with(|c| {
         let cur = cursor_in(c, section_id, agent_id)?;
-        let my_open: i64 = c.query_row(
-            "SELECT COUNT(*) FROM board_post \
-              WHERE section_id = ?1 AND kind = 'propose' \
-                AND author_kind = 'agent' AND author_id = ?2 AND state = 'open'",
-            params![section_id, agent_id],
-            |r| r.get(0),
-        )?;
         let replied: i64 = c.query_row(
             "SELECT COUNT(*) FROM board_post p \
               WHERE p.section_id = ?1 AND p.kind = 'propose' \
@@ -1576,92 +1490,44 @@ pub fn hint_counts(db: &Db, section_id: &str, agent_id: &str) -> Result<HintCoun
                    WHERE r.section_id = p.section_id AND r.reply_to = p.id \
                      AND r.kind = 'reply' AND r.seq > ?3\
                 )",
-            params![section_id, agent_id, cur.last_reply_seq],
+            params![section_id, agent_id, cur.last_seq],
             |r| r.get(0),
         )?;
-        let new_proposes: i64 = c.query_row(
+        let unread: i64 = c.query_row(
             "SELECT COUNT(*) FROM board_post \
               WHERE section_id = ?1 AND kind = 'propose' AND seq > ?2",
-            params![section_id, cur.last_propose_seq],
+            params![section_id, cur.last_seq],
             |r| r.get(0),
         )?;
         Ok(HintCounts {
-            my_open_proposes: my_open.max(0) as usize,
+            unread_posts: unread.max(0) as usize,
             replied_to_mine: replied.max(0) as usize,
-            new_proposes: new_proposes.max(0) as usize,
         })
     })
 }
 
-/// 读了一条 **propose** ⇒ 只推 `last_propose_seq`（**只升不降**）。
+/// 推读水位（**只升不降**）：读了一条帖 / 一条回复 ⇒ 调到它的 `seq`。
 ///
-/// ⚠️ 另一条水位（`last_reply_seq`）不动 —— 这就是拆两列的理由（v5.1）。
-pub fn advance_propose_cursor(
+/// ⚠️ 一列 `last_seq`（2026-12-27 贴吧化）：读一条 reply 会把 `seq` 更低的未读
+/// 顶层帖一起吞掉 —— v5.1「两列不串味」的判据作废，别再拆回两列。
+pub fn advance_cursor(
     db: &Db,
     section_id: &str,
     agent_id: &str,
     seq: i64,
-) -> Result<ReadCursor, DbError> {
-    advance_cursor(db, section_id, agent_id, seq, true)
-}
-
-/// 读了一条**挂在我的 propose 上的 reply** ⇒ 只推 `last_reply_seq`（只升不降）。
-pub fn advance_reply_cursor(
-    db: &Db,
-    section_id: &str,
-    agent_id: &str,
-    seq: i64,
-) -> Result<ReadCursor, DbError> {
-    advance_cursor(db, section_id, agent_id, seq, false)
-}
-
-fn advance_cursor(
-    db: &Db,
-    section_id: &str,
-    agent_id: &str,
-    seq: i64,
-    propose: bool,
 ) -> Result<ReadCursor, DbError> {
     let seq = seq.max(0);
     db.with(|c| {
         let now = now();
-        // 两条 upsert 的差别只在推哪一列。`MAX(old, new)` = 只升不降。
-        if propose {
-            c.execute(
-                "INSERT INTO board_read \
-                   (section_id, agent_id, last_propose_seq, last_reply_seq, updated_at) \
-                 VALUES (?1, ?2, ?3, 0, ?4) \
-                 ON CONFLICT(section_id, agent_id) DO UPDATE SET \
-                   last_propose_seq = MAX(board_read.last_propose_seq, excluded.last_propose_seq), \
-                   updated_at = excluded.updated_at",
-                params![section_id, agent_id, seq, now],
-            )?;
-        } else {
-            c.execute(
-                "INSERT INTO board_read \
-                   (section_id, agent_id, last_propose_seq, last_reply_seq, updated_at) \
-                 VALUES (?1, ?2, 0, ?3, ?4) \
-                 ON CONFLICT(section_id, agent_id) DO UPDATE SET \
-                   last_reply_seq = MAX(board_read.last_reply_seq, excluded.last_reply_seq), \
-                   updated_at = excluded.updated_at",
-                params![section_id, agent_id, seq, now],
-            )?;
-        }
-        let row = c.query_row(
-            "SELECT section_id, agent_id, last_propose_seq, last_reply_seq, updated_at \
-               FROM board_read WHERE section_id = ?1 AND agent_id = ?2",
-            params![section_id, agent_id],
-            |r| {
-                Ok(ReadCursor {
-                    section_id: r.get(0)?,
-                    agent_id: r.get(1)?,
-                    last_propose_seq: r.get(2)?,
-                    last_reply_seq: r.get(3)?,
-                    updated_at: r.get(4)?,
-                })
-            },
+        c.execute(
+            "INSERT INTO board_read (section_id, agent_id, last_seq, updated_at) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(section_id, agent_id) DO UPDATE SET \
+               last_seq = MAX(board_read.last_seq, excluded.last_seq), \
+               updated_at = excluded.updated_at",
+            params![section_id, agent_id, seq, now],
         )?;
-        Ok(row)
+        Ok(cursor_in(c, section_id, agent_id)?)
     })
 }
 
@@ -1695,14 +1561,6 @@ mod tests {
             kind: PostKind::Charter,
             title: title.into(),
             body: body.into(),
-            wish: None,
-            why: None,
-            evidence: None,
-            scope: None,
-            ask: None,
-            cost: None,
-            refs: vec![],
-            urgent: false,
             valid_until: None,
             review_by: None,
             supersedes: None,
@@ -1710,20 +1568,12 @@ mod tests {
         }
     }
 
-    fn notice_input(sid: &str, title: &str, urgent: bool) -> BoardPostInput {
+    fn notice_input(sid: &str, title: &str) -> BoardPostInput {
         BoardPostInput {
             section_id: sid.into(),
             kind: PostKind::Notice,
             title: title.into(),
             body: "公告正文".into(),
-            wish: None,
-            why: None,
-            evidence: None,
-            scope: None,
-            ask: None,
-            cost: None,
-            refs: vec![],
-            urgent,
             valid_until: None,
             review_by: None,
             supersedes: None,
@@ -1737,14 +1587,6 @@ mod tests {
             kind: PostKind::Propose,
             title: title.into(),
             body: "展开".into(),
-            wish: Some("我希望这样".into()),
-            why: Some("因为有据".into()),
-            evidence: Some(Evidence::Verified),
-            scope: Some("本部门".into()),
-            ask: None,
-            cost: None,
-            refs: vec![],
-            urgent: false,
             valid_until: None,
             review_by: None,
             supersedes: None,
@@ -1823,14 +1665,10 @@ mod tests {
         assert_eq!(c.kind, PostKind::Charter);
         assert_eq!(c.version, 1);
 
-        let n = create_post(
-            &db,
-            &notice_input(&s.section.id, "公告", true),
-            &agent("cet"),
-        )
-        .expect("v5：agent 写 notice 不拦");
+        let n = create_post(&db, &notice_input(&s.section.id, "公告"), &agent("cet"))
+            .expect("v5：agent 写 notice 不拦");
         assert_eq!(n.author_kind, AuthorKind::Agent);
-        assert!(n.urgent, "urgent 谁都能标（v5 撤闸）");
+        assert_eq!(n.kind, PostKind::Notice);
     }
 
     #[test]
@@ -1843,25 +1681,23 @@ mod tests {
     }
 
     #[test]
-    fn v7_reply_只能挂在_propose_上() {
+    fn 顶层帖都能回_charter_notice_propose_都可以() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
         let c = create_post(&db, &charter_input(&s.section.id, "目标", "正文"), &user()).unwrap();
-        let n = create_post(&db, &notice_input(&s.section.id, "公告", false), &user()).unwrap();
+        let n = create_post(&db, &notice_input(&s.section.id, "公告"), &user()).unwrap();
         let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
 
-        let e = reply(&db, &s.section.id, &c.id, "回章程", &agent("cet")).unwrap_err();
-        assert!(matches!(e, BoardError::Invalid(_)), "charter 不可回：{e}");
-        let e = reply(&db, &s.section.id, &n.id, "回公告", &agent("cet")).unwrap_err();
-        assert!(matches!(e, BoardError::Invalid(_)), "notice 不可回：{e}");
-
-        let r = reply(&db, &s.section.id, &p.id, "我同意", &agent("cet")).unwrap();
-        assert_eq!(r.kind, PostKind::Reply);
-        assert_eq!(r.reply_to.as_deref(), Some(p.id.as_str()));
+        // 2026-12-27 贴吧化：kind 不再决定能不能回 —— 顶层帖都能回
+        for target in [&c, &n, &p] {
+            let r = reply(&db, &s.section.id, &target.id, "插一句", &agent("cet")).unwrap();
+            assert_eq!(r.kind, PostKind::Reply);
+            assert_eq!(r.reply_to.as_deref(), Some(target.id.as_str()));
+        }
     }
 
     #[test]
-    fn v7_reply_不能挂在_reply_上() {
+    fn 回复不能当父帖_帖链只有两层() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
         let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
@@ -2070,7 +1906,7 @@ mod tests {
     fn edit_notice_改一次版本加一() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
-        let n = create_post(&db, &notice_input(&s.section.id, "旧标题", false), &user()).unwrap();
+        let n = create_post(&db, &notice_input(&s.section.id, "旧标题"), &user()).unwrap();
         assert_eq!(n.version, 1);
         let got = edit_notice(
             &db,
@@ -2079,7 +1915,6 @@ mod tests {
             &NoticeEditInput {
                 title: "新标题".into(),
                 body: "新正文".into(),
-                urgent: true,
                 valid_until: Some("2026-12-31".into()),
                 review_by: None,
             },
@@ -2087,7 +1922,6 @@ mod tests {
         .unwrap();
         assert_eq!(got.title, "新标题");
         assert_eq!(got.body, "新正文");
-        assert!(got.urgent);
         assert_eq!(got.valid_until.as_deref(), Some("2026-12-31"));
         assert_eq!(got.version, 2, "P5：改一次就是新的一版 —— version + 1");
         let b = board(&db, &s.section.id).unwrap();
@@ -2102,7 +1936,6 @@ mod tests {
             &NoticeEditInput {
                 title: "第三版".into(),
                 body: "改第二次".into(),
-                urgent: false,
                 valid_until: None,
                 review_by: None,
             },
@@ -2123,7 +1956,6 @@ mod tests {
             &NoticeEditInput {
                 title: "x".into(),
                 body: "y".into(),
-                urgent: false,
                 valid_until: None,
                 review_by: None,
             },
@@ -2136,7 +1968,7 @@ mod tests {
     fn delete_notice_硬删_行没了() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
-        let n = create_post(&db, &notice_input(&s.section.id, "要删的", false), &user()).unwrap();
+        let n = create_post(&db, &notice_input(&s.section.id, "要删的"), &user()).unwrap();
         assert!(delete_notice(&db, &s.section.id, &n.id).unwrap());
         assert!(board(&db, &s.section.id).unwrap().notices.is_empty());
         assert!(post(&db, &s.section.id, &n.id).unwrap().is_none());
@@ -2163,6 +1995,20 @@ mod tests {
                 .id,
         );
         assert!(matches!(e, Err(BoardError::Invalid(_))), "只删公告");
+    }
+
+    #[test]
+    fn delete_notice_连回复一起删_有回复也不报外键错() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let n = create_post(&db, &notice_input(&s.section.id, "能回的公告"), &user()).unwrap();
+        let r = reply(&db, &s.section.id, &n.id, "回一句", &agent("cet")).unwrap();
+        assert!(delete_notice(&db, &s.section.id, &n.id).unwrap());
+        assert!(post(&db, &s.section.id, &n.id).unwrap().is_none());
+        assert!(
+            post(&db, &s.section.id, &r.id).unwrap().is_none(),
+            "回复跟着公告一起没了"
+        );
     }
 
     #[test]
@@ -2246,6 +2092,8 @@ mod tests {
         let s = mk_section(&db, "开发", &["cet"]);
         let p = create_post(&db, &propose_input(&s.section.id, "提一条"), &agent("cet")).unwrap();
 
+        // ⚠️ 李维斯 2026-12-27：拍板落成回复后 `[驳回]` 后面就是唯一的「为什么」——
+        //    这一条**跟贴吧化没耦合**，保留必填（改成可选会剩一个空标签）
         let e = decide(
             &db,
             &s.section.id,
@@ -2254,12 +2102,16 @@ mod tests {
                 state: PostState::Rejected,
                 outcome: None,
                 reason: None,
-                decided_by: "标签",
-                label: "标签",
+                decided_by: "user",
+                label: "驳回",
             },
         )
         .unwrap_err();
-        assert!(matches!(e, BoardError::Invalid(_)));
+        assert!(
+            matches!(e, BoardError::Invalid(_)),
+            "空理由的 rejected 要拒"
+        );
+
         let got = decide(
             &db,
             &s.section.id,
@@ -2536,69 +2388,69 @@ mod tests {
         assert!(matches!(e, BoardError::NotFound(_)));
     }
 
-    // ─────────── V12′ ask 缺省 ───────────
+    // ─────────── 贴吧化：propose 只要 title + body ───────────
 
     #[test]
-    fn v12_ask_缺省_有领队给领队_没领队给用户() {
-        let db = mem();
-        // 没领队
-        let s1 = mk_section(&db, "开发", &["cet"]);
-        let p1 = create_post(&db, &propose_input(&s1.section.id, "提一条"), &agent("cet")).unwrap();
-        assert_eq!(p1.ask.as_deref(), Some("user"), "没领队 ⇒ 缺省落 user");
-
-        // 有领队
-        let s2 = mk_section(&db, "QA", &["xiaoyue", "er"]);
-        set_lead(&db, &s2.section.id, Some("xiaoyue")).unwrap();
-        let p2 = create_post(&db, &propose_input(&s2.section.id, "提一条"), &agent("er")).unwrap();
-        assert_eq!(p2.ask.as_deref(), Some("xiaoyue"), "有领队 ⇒ 缺省落领队");
-
-        // 显式传了 ask ⇒ 用传的
-        let mut inp = propose_input(&s2.section.id, "另一条");
-        inp.ask = Some("cet".into());
-        let p3 = create_post(&db, &inp, &agent("er")).unwrap();
-        assert_eq!(p3.ask.as_deref(), Some("cet"));
-
-        // 清空领队后回到 user
-        set_lead(&db, &s2.section.id, None).unwrap();
-        let p4 = create_post(&db, &propose_input(&s2.section.id, "第三条"), &agent("er")).unwrap();
-        assert_eq!(p4.ask.as_deref(), Some("user"));
-    }
-
-    // ─────────── propose 必填 ───────────
-
-    #[test]
-    fn propose_agent_必填_evidence_user_可以不给() {
+    fn propose_只要_title_和_body_空的一个都不给过() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
 
-        let mut inp = propose_input(&s.section.id, "没证据");
-        inp.evidence = None;
-        let e = create_post(&db, &inp, &agent("cet")).unwrap_err();
-        assert!(
-            matches!(e, BoardError::Invalid(_)),
-            "agent 发 propose 必须带 evidence"
-        );
+        // agent 发一条 propose：不给 wish / why / evidence 也照样成立
+        let ok = create_post(
+            &db,
+            &propose_input(&s.section.id, "只要标题正文"),
+            &agent("cet"),
+        )
+        .expect("propose 不再要 wish / why / evidence");
+        assert_eq!(ok.kind, PostKind::Propose);
 
-        let ok = create_post(&db, &inp, &user()).expect("用户可以不填 evidence");
-        assert!(ok.evidence.is_none());
+        for (title, body) in [("", "有正文"), ("有标题", "  ")] {
+            let mut inp = propose_input(&s.section.id, title);
+            inp.body = body.into();
+            let e = create_post(&db, &inp, &agent("cet")).unwrap_err();
+            assert!(
+                matches!(e, BoardError::Invalid(_)),
+                "空 title / body 要拒：{e}"
+            );
+        }
     }
 
     #[test]
-    fn propose_缺_wish_或_why_被拒() {
+    fn 老私有列不再写_库里是_null_读出来的形状也没有这些字段() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
-        let mut inp = propose_input(&s.section.id, "x");
-        inp.wish = None;
-        assert!(matches!(
-            create_post(&db, &inp, &agent("cet")),
-            Err(BoardError::Invalid(_))
-        ));
-        let mut inp = propose_input(&s.section.id, "x");
-        inp.why = Some("   ".into());
-        assert!(matches!(
-            create_post(&db, &inp, &agent("cet")),
-            Err(BoardError::Invalid(_))
-        ));
+        let p = create_post(&db, &propose_input(&s.section.id, "一条帖"), &agent("cet")).unwrap();
+
+        // 列还在（不 DROP），但新写入全 NULL / 0
+        for col in ["wish", "why", "evidence", "scope", "ask", "cost", "refs"] {
+            let got: Option<String> = db
+                .with(|c| {
+                    Ok(c.query_row(
+                        &format!("SELECT {col} FROM board_post WHERE id = ?1"),
+                        [&p.id],
+                        |r| r.get(0),
+                    )?)
+                })
+                .unwrap();
+            assert!(got.is_none(), "{col} 该是 NULL（新写入不落私有列）");
+        }
+        let urgent: i64 = db
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT urgent FROM board_post WHERE id = ?1",
+                    [&p.id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(urgent, 0, "urgent 列不再写（新写入 0）");
+        // 读路径也不带（BoardPost 上没有这些字段 —— 序列化出来就没有它们）
+        let v = serde_json::to_value(&p).unwrap();
+        for k in [
+            "wish", "why", "evidence", "scope", "ask", "cost", "refs", "urgent",
+        ] {
+            assert!(v.get(k).is_none(), "读出来的形状不该有 `{k}`：{v}");
+        }
     }
 
     // ─────────── charter 改版 ───────────
@@ -2636,7 +2488,7 @@ mod tests {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
         let c = create_post(&db, &charter_input(&s.section.id, "目标", "正文"), &user()).unwrap();
-        let mut inp = notice_input(&s.section.id, "公告", false);
+        let mut inp = notice_input(&s.section.id, "公告");
         inp.supersedes = Some(c.id.clone());
         let e = create_post(&db, &inp, &user()).unwrap_err();
         assert!(matches!(e, BoardError::Invalid(_)));
@@ -2651,8 +2503,8 @@ mod tests {
         let mut c2in = charter_input(&s.section.id, "章程二", "b");
         c2in.supersedes = Some(c1.id.clone());
         create_post(&db, &c2in, &user()).unwrap();
-        create_post(&db, &notice_input(&s.section.id, "公告一", false), &user()).unwrap();
-        create_post(&db, &notice_input(&s.section.id, "公告二", false), &user()).unwrap();
+        create_post(&db, &notice_input(&s.section.id, "公告一"), &user()).unwrap();
+        create_post(&db, &notice_input(&s.section.id, "公告二"), &user()).unwrap();
         let p1 = create_post(&db, &propose_input(&s.section.id, "提议一"), &agent("cet")).unwrap();
         let p2 = create_post(&db, &propose_input(&s.section.id, "提议二"), &agent("cet")).unwrap();
 
@@ -2755,24 +2607,6 @@ mod tests {
         assert!(t.replies[0].seq < t.replies[1].seq);
     }
 
-    #[test]
-    fn refs_原样往返() {
-        let db = mem();
-        let s = mk_section(&db, "开发", &["cet"]);
-        let mut inp = propose_input(&s.section.id, "带引用");
-        inp.refs = vec!["#1746".into(), "todo:t18f2e6e2".into()];
-        let p = create_post(&db, &inp, &agent("cet")).unwrap();
-        assert_eq!(
-            p.refs,
-            vec!["#1746".to_string(), "todo:t18f2e6e2".to_string()]
-        );
-
-        let back = post(&db, &s.section.id, &p.id).unwrap().unwrap();
-        assert_eq!(back.refs, p.refs);
-        assert_eq!(back.evidence, Some(Evidence::Verified));
-        assert_eq!(back.wish.as_deref(), Some("我希望这样"));
-    }
-
     // ─────────── 部门维护 ───────────
 
     #[test]
@@ -2817,7 +2651,7 @@ mod tests {
         let b = mk_section(&db, "QA", &["xiaoyue"]);
         let p = create_post(&db, &propose_input(&a.section.id, "提一条"), &agent("cet")).unwrap();
         reply(&db, &a.section.id, &p.id, "一句回复", &user()).unwrap();
-        create_post(&db, &notice_input(&a.section.id, "公告", false), &user()).unwrap();
+        create_post(&db, &notice_input(&a.section.id, "公告"), &user()).unwrap();
         create_post(&db, &charter_input(&a.section.id, "目标", "正文"), &user()).unwrap();
         decide(
             &db,
@@ -2832,7 +2666,7 @@ mod tests {
             },
         )
         .unwrap();
-        advance_propose_cursor(&db, &a.section.id, "cet", 1).unwrap();
+        advance_cursor(&db, &a.section.id, "cet", 1).unwrap();
         let qa_post = create_post(
             &db,
             &propose_input(&b.section.id, "QA 的事"),
@@ -3117,40 +2951,100 @@ mod tests {
     // ─────────── 游标（两列） ───────────
 
     #[test]
-    fn 游标两条水位各推各的_只升不降() {
+    fn 游标一列_last_seq_只升不降() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
 
         let c0 = cursor(&db, &s.section.id, "cet").unwrap();
-        assert_eq!((c0.last_propose_seq, c0.last_reply_seq), (0, 0));
+        assert_eq!(c0.last_seq, 0, "没有行 ⇒ 0");
 
-        // 读了一条 propose ⇒ 只推 last_propose_seq
-        let c1 = advance_propose_cursor(&db, &s.section.id, "cet", 5).unwrap();
-        assert_eq!((c1.last_propose_seq, c1.last_reply_seq), (5, 0));
-
-        // 读了 reply ⇒ 只推 last_reply_seq —— **不能把 last_propose_seq 带着涨**
-        let c2 = advance_reply_cursor(&db, &s.section.id, "cet", 9).unwrap();
-        assert_eq!((c2.last_propose_seq, c2.last_reply_seq), (5, 9));
-
+        let c1 = advance_cursor(&db, &s.section.id, "cet", 5).unwrap();
+        assert_eq!(c1.last_seq, 5);
+        let c2 = advance_cursor(&db, &s.section.id, "cet", 9).unwrap();
+        assert_eq!(c2.last_seq, 9);
         // 只升不降
-        let c3 = advance_propose_cursor(&db, &s.section.id, "cet", 3).unwrap();
-        assert_eq!(c3.last_propose_seq, 5, "回退的 seq 不该把水位拉低");
-        let c4 = advance_reply_cursor(&db, &s.section.id, "cet", 2).unwrap();
-        assert_eq!(c4.last_reply_seq, 9);
+        let c3 = advance_cursor(&db, &s.section.id, "cet", 3).unwrap();
+        assert_eq!(c3.last_seq, 9, "回退的 seq 不该把水位拉低");
 
         // 两个人互不影响
         let other = cursor(&db, &s.section.id, "er").unwrap();
-        assert_eq!((other.last_propose_seq, other.last_reply_seq), (0, 0));
+        assert_eq!(other.last_seq, 0);
     }
 
     #[test]
     fn 游标读回跟推进结果一致() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet"]);
-        advance_propose_cursor(&db, &s.section.id, "cet", 7).unwrap();
+        advance_cursor(&db, &s.section.id, "cet", 7).unwrap();
         let c = cursor(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(c.last_propose_seq, 7);
+        assert_eq!(c.last_seq, 7);
         assert!(!c.updated_at.is_empty());
+    }
+
+    #[test]
+    fn v4_迁移_旧两列回填成_max_一列() {
+        // 造一个 v3 形状的库（board_read 只有两列水位）：跑 V4 ⇒ last_seq = max(旧两列)
+        let db = Db::open_in_memory().expect("内存库");
+        db.with(|c| {
+            c.execute_batch(V1)?;
+            c.execute(
+                "INSERT INTO board_section (id, name, sort_order, created_at)                  VALUES ('s1', '开发', 0, 't')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO board_read                    (section_id, agent_id, last_propose_seq, last_reply_seq, updated_at)                  VALUES ('s1', 'cet', 3, 9, 't')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO board_read                    (section_id, agent_id, last_propose_seq, last_reply_seq, updated_at)                  VALUES ('s1', 'er', 8, 2, 't')",
+                [],
+            )?;
+            c.execute_batch(V4)?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(cursor(&db, "s1", "cet").unwrap().last_seq, 9, "max(3, 9)");
+        assert_eq!(cursor(&db, "s1", "er").unwrap().last_seq, 8, "max(8, 2)");
+    }
+
+    #[test]
+    fn v4_迁移_走_migrate_记账路径_v3_到_v4() {
+        // 端到端：先跑到 v3 并写一条旧两列水位，再调 migrate() —— 版本号真从 3 走到 4
+        let db = Db::open_in_memory().expect("内存库");
+        todo::migrate(&db).expect("todo 迁移"); // V2/V3 的建表引用 todo_list
+        db.migrate(MODULE, 1, V1).unwrap();
+        db.migrate(MODULE, 2, V2).unwrap();
+        db.migrate(MODULE, 3, V3).unwrap();
+        assert_eq!(db.schema_version(MODULE).unwrap(), 3);
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO board_section (id, name, sort_order, created_at) VALUES ('s1', '开发', 0, 't')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO board_read (section_id, agent_id, last_propose_seq, last_reply_seq, updated_at) VALUES ('s1', 'cet', 2, 6, 't')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        migrate(&db).unwrap();
+        assert_eq!(db.schema_version(MODULE).unwrap(), 4);
+        assert_eq!(cursor(&db, "s1", "cet").unwrap().last_seq, 6, "max(2, 6)");
+        let cols: Vec<String> = db
+            .with(|c| {
+                let mut stmt = c.prepare("SELECT name FROM pragma_table_info('board_read')")?;
+                let v = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(v)
+            })
+            .unwrap();
+        assert!(cols.iter().any(|c| c == "last_seq"), "新列在");
+        assert!(
+            cols.iter().any(|c| c == "last_propose_seq"),
+            "旧两列不 DROP（同 v3 deleted_at 先例）"
+        );
     }
 
     // ─────────── P1.1：建板顺手建 todo 列表 ───────────
@@ -3292,7 +3186,7 @@ mod tests {
         })
         .unwrap();
         migrate(&db).unwrap();
-        assert_eq!(db.schema_version(MODULE).unwrap(), 3);
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
         let s = get_section(&db, "s1").unwrap().unwrap();
         assert_eq!(
             s.section.todo_list_id, None,
@@ -3334,7 +3228,7 @@ mod tests {
         v2in.supersedes = Some(v1.id.clone());
         let _v2 = create_post(&db, &v2in, &user()).unwrap();
         // 公告不是章程 —— 不能混进来
-        create_post(&db, &notice_input(&s.section.id, "公告", false), &user()).unwrap();
+        create_post(&db, &notice_input(&s.section.id, "公告"), &user()).unwrap();
 
         let cs = charters(&db, &s.section.id).unwrap();
         assert_eq!(cs.len(), 1, "只给当前版");
@@ -3343,106 +3237,82 @@ mod tests {
     }
 
     #[test]
-    fn p2_hint_三项计数_只数_propose_且两条水位分开() {
+    fn p2_hint_两项计数_一列水位_读_reply_会吞掉更低_seq_的未读帖() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet", "er"]);
 
-        // 刚建部门什么都没有 ⇒ 三项全 0（整行不出现）
+        // 刚建部门什么都没有 ⇒ 两项全 0（整行不出现）
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();
         assert!(h.is_zero(), "起初全 0");
 
-        let p1 = create_post(
-            &db,
-            &propose_input(&s.section.id, "我的提议"),
-            &agent("cet"),
-        )
-        .unwrap();
-        let p2 = create_post(
-            &db,
-            &propose_input(&s.section.id, "别人的提议"),
-            &agent("er"),
-        )
-        .unwrap();
+        let p1 = create_post(&db, &propose_input(&s.section.id, "我的帖"), &agent("cet")).unwrap();
+        let p2 = create_post(&db, &propose_input(&s.section.id, "别人的帖"), &agent("er")).unwrap();
 
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.my_open_proposes, 1, "我 authored、open 的 propose");
+        assert_eq!(h.unread_posts, 2, "两条帖都 > 水位 0");
         assert_eq!(h.replied_to_mine, 0);
-        assert_eq!(h.new_proposes, 2, "两条 propose 都 > 水位 0");
 
-        // 读到最大 propose seq ⇒ 新 propose 归零（别人那一条也算读过）
-        advance_propose_cursor(&db, &s.section.id, "cet", p2.seq).unwrap();
+        // 读到最大帖 seq ⇒ 未读归零
+        advance_cursor(&db, &s.section.id, "cet", p2.seq).unwrap();
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.new_proposes, 0);
-        assert_eq!(h.my_open_proposes, 1, "没拍板，还是 open");
+        assert_eq!(h.unread_posts, 0);
 
-        // er 给我那条 propose 回了两条 reply ⇒ replied_to_mine 按 **propose 条数** = 1（不是 2）
+        // er 给我那条帖回了两条 reply ⇒ replied_to_mine 按 **帖条数** = 1（不是 2）
         let r1 = reply(&db, &s.section.id, &p1.id, "回复一", &agent("er")).unwrap();
         let r2 = reply(&db, &s.section.id, &p1.id, "回复二", &agent("er")).unwrap();
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.replied_to_mine, 1, "按 propose 条数，不是回复条数");
-        assert_eq!(h.new_proposes, 0, "reply 不算新 propose");
+        assert_eq!(h.replied_to_mine, 1, "按帖条数，不是回复条数");
+        assert_eq!(h.unread_posts, 0, "reply 不算未读帖");
 
-        // V16：er 又发一条新 propose；我再读旧 propose / 旧回复 ⇒ 两条水位分开，不串味
+        // er 又发一条新帖 ⇒ 未读 1
         let p3 = create_post(&db, &propose_input(&s.section.id, "又一条"), &agent("er")).unwrap();
         assert!(p3.seq > r2.seq);
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.new_proposes, 1);
+        assert_eq!(h.unread_posts, 1);
 
-        advance_propose_cursor(&db, &s.section.id, "cet", p1.seq).unwrap(); // 只升不降
+        // 读旧的帖 ⇒ 只升不降，不把新帖的未读归零
+        advance_cursor(&db, &s.section.id, "cet", p1.seq).unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.unread_posts, 1, "读旧的帖不会把新帖的未读归零");
+
+        // 读 r1 ⇒ 水位推到 r1.seq：r2 没读，所以「有新回复」还在
+        advance_cursor(&db, &s.section.id, "cet", r1.seq).unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.replied_to_mine, 1, "还有 r2 没读 —— 仍算有新回复");
+
+        // ⭐ 单水位的语义（李维斯 2026-12-27 拍板认下，v5.1「两列不串味」判据作废）：
+        //    读 r2（seq 比 p3 低）⇒ 水位到 r2.seq，而 p3.seq > r2.seq，所以 p3 还算未读。
+        advance_cursor(&db, &s.section.id, "cet", r2.seq).unwrap();
+        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
+        assert_eq!(h.replied_to_mine, 0, "读了 r2 ⇒ 有新回复归零");
+        assert_eq!(h.unread_posts, 1, "p3 的 seq 更高，仍算未读");
+
+        // ⭐ 钉死「读一条 reply 会把 seq 更低的未读顶层帖一起吞掉」
+        let r3 = reply(&db, &s.section.id, &p1.id, "再回一条", &agent("er")).unwrap();
+        assert!(r3.seq > p3.seq, "r3 的 seq 比 p3 高");
+        advance_cursor(&db, &s.section.id, "cet", r3.seq).unwrap();
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();
         assert_eq!(
-            h.new_proposes, 1,
-            "读旧的 propose 不会把新 propose 的计数归零"
+            h.unread_posts, 0,
+            "读一条 reply（r3）把 seq 更低的未读帖 p3 一起吞掉了 —— 单水位的语义"
         );
-
-        advance_reply_cursor(&db, &s.section.id, "cet", r1.seq).unwrap();
-        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.replied_to_mine, 1, "还有 r2 的 seq 没读 —— 仍算有新回复");
-
-        advance_reply_cursor(&db, &s.section.id, "cet", r2.seq).unwrap();
-        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.replied_to_mine, 0, "读了 reply ⇒ 有新回复归零");
-        assert_eq!(h.new_proposes, 1, "而「新 propose」还在（两条水位分开）");
-
-        // 拍板之后 open 的不再算
-        decide(
-            &db,
-            &s.section.id,
-            &p1.id,
-            Decision {
-                state: PostState::Accepted,
-                outcome: Some("todo:t1"),
-                reason: None,
-                decided_by: "agent:cet",
-                label: "采纳",
-            },
-        )
-        .unwrap();
-        let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.my_open_proposes, 0);
+        assert_eq!(h.replied_to_mine, 0);
     }
 
     #[test]
-    fn p2_hint_只认自己_authored_的_propose() {
+    fn p2_hint_只认自己_authored_的帖() {
         let db = mem();
         let s = mk_section(&db, "开发", &["cet", "er"]);
-        // er 的 propose 不能被算成 cet 的「我的 propose」/「有新回复」
-        let p = create_post(
-            &db,
-            &propose_input(&s.section.id, "er 的提议"),
-            &agent("er"),
-        )
-        .unwrap();
+        // er 的帖不能被算成 cet 的「有新回复」
+        let p = create_post(&db, &propose_input(&s.section.id, "er 的帖"), &agent("er")).unwrap();
         reply(&db, &s.section.id, &p.id, "cet 回一句", &agent("cet")).unwrap();
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.my_open_proposes, 0);
         assert_eq!(h.replied_to_mine, 0);
-        assert_eq!(h.new_proposes, 1, "别人的 propose 只进「新 propose」");
-        // 用户发的 propose 不算「我 authored」
-        let up = create_post(&db, &propose_input(&s.section.id, "用户说的"), &user()).unwrap();
-        let _ = up;
+        assert_eq!(h.unread_posts, 1, "别人的帖只进「未读帖」");
+        // 用户发的帖不算「我 authored」
+        create_post(&db, &propose_input(&s.section.id, "用户说的"), &user()).unwrap();
         let h = hint_counts(&db, &s.section.id, "cet").unwrap();
-        assert_eq!(h.my_open_proposes, 0, "用户 authored 的不算我的");
-        assert_eq!(h.new_proposes, 2);
+        assert_eq!(h.replied_to_mine, 0);
+        assert_eq!(h.unread_posts, 2);
     }
 }

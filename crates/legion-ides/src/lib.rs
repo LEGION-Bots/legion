@@ -32,7 +32,7 @@ pub mod audit_tool;
 /// ⚠️ 以前这些是 `src-tauri` 里的私有 fn；搬来是为了另一个入口不用照抄（抄漏 = 静默不生效）。
 /// ⭐ **部门白板的出站通知**（#1748 / P2）—— 工具与 P3 command 共用这一份。
 pub mod board_notify;
-/// ⭐ **部门白板四工具**（#1748 / P2）—— `legion_board_*` 的执行体。
+/// ⭐ **部门白板五工具**（#1748 / P2）—— `legion_board_*` 的执行体。
 pub mod board_tool;
 pub mod boot;
 pub mod browser_session;
