@@ -172,6 +172,8 @@ export const CHARTER_FORM_MARKER = "<! 表单生成>";
  * 只剔**整行就是标记**的那些行（前后空白不管），并把前后多出来的空行收成一行；
  * 没有标记 ⇒ 原样返回（纯纪律的旧版章程不走这条路也一样）。
  * ⚠️ 只是「怎么显示」，**不动存储**：编辑表单填的仍是带标记的原文。
+ * ⚠️ strip 后的 `.trim()` + 连续空行收成 `\n\n` 是**有意的归一化**（#1803 复核 nit）：
+ *    代码块里的连续空行也会被动到 —— 显示层的一步，不是保真搬字。
  */
 export function stripCharterMarker(body: string): string {
   const lines = body.replace(/\r\n/g, "\n").split("\n");

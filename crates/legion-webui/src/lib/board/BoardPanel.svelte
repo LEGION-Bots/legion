@@ -364,8 +364,9 @@
   {/snippet}
 
   {#if boardStore.boardLoading && !board}
-    <!-- 加载态：Skeleton（#1789） -->
+    <!-- 加载态：Skeleton（1789）；⚠️ 读屏对 Skeleton 是空的，得配一句 sr-only（1803 复核 nit） -->
     <div class="flex flex-col gap-2 p-4" data-testid="board-loading" aria-busy="true">
+      <span class="sr-only">{f.loading}</span>
       <Skeleton class="h-4 w-32" />
       <Skeleton class="h-4 w-56" />
       <Skeleton class="h-4 w-40" />

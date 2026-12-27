@@ -191,13 +191,19 @@
                     整行可点 = 一颗盖满行的真按钮（Button 基元；内容 pointer-events-none 透过去）。
                     ⚠️ 不再给外层 div 挂 role="button" + tabindex —— 里面那颗勾选圈也是 Button，
                     套在 role=button 里就是 nested-interactive（axe 会报）。
+                    ⚠️ `e.currentTarget.focus()` 不能省（1803 复核 nit）：`TodoDrawer` 关抽屉靠
+                      `returnFocusTo = document.activeElement`。Chromium 点按钮会帮忙聚焦，
+                      Safari / macOS 不会 ⇒ 焦点掉回 body。
                   -->
                   <Button
                     variant="ghost"
                     class="absolute inset-0 h-auto w-auto rounded-md p-0 hover:bg-transparent"
                     aria-label={item.content}
                     data-testid="board-todo-open"
-                    onclick={() => todoStore.openItem(item)}
+                    onclick={(e) => {
+                      e.currentTarget.focus();
+                      todoStore.openItem(item);
+                    }}
                   ></Button>
                   <!--
                     ⚠️ 「进行中」的转圈用**自己的子元素**（`span.bd-spinner`）而不是给 Button 挂
