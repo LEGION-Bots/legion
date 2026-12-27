@@ -2407,6 +2407,7 @@ const drafts = createDraftStore();
       <Sidebar.Group data-testid="board-group">
         <Sidebar.GroupLabel>{t().board.group}</Sidebar.GroupLabel>
         <Sidebar.GroupAction
+          class="size-6"
           title={t().board.newSection}
           onclick={() => (newSectionOpen = true)}
           data-testid="board-new-section-button"
@@ -2506,7 +2507,12 @@ const drafts = createDraftStore();
       <!-- ───── 伙伴（真实数据）───── -->
       <Sidebar.Group>
         <Sidebar.GroupLabel>{t().partners.title}</Sidebar.GroupLabel>
-        <Sidebar.GroupAction title={t().partners.newPartner} onclick={openPartnerSettings}>
+        <!--
+          ⚠️ `size-6`（24×24）不是随手加大的：`Sidebar.GroupAction` 自带 `w-5`（20×20），
+          WCAG 2.5.8 target-size 要 24。实测它只在「和邻居中心距 < 24px」时才被 gate 判 FAIL
+          （#1793，verify_target_size @1280 报的是这一颗：20×20）—— 补到 24 才是真的够大。
+        -->
+        <Sidebar.GroupAction class="size-6" title={t().partners.newPartner} onclick={openPartnerSettings}>
           <Plus />
         </Sidebar.GroupAction>
         <Sidebar.GroupContent>
@@ -2823,7 +2829,20 @@ const drafts = createDraftStore();
       </Sidebar.Menu>
     </Sidebar.Footer>
 
-    <Sidebar.Rail />
+    <!--
+      ⚠️ `w-6`（#1793）：rail 是壳层里「收起/展开侧栏」的鼠标入口，组件自带 16×900，
+      `verify_target_size` @1280 报 FAIL（WCAG 2.5.8 要 ≥ 24 宽）。四颗类是一整套，缺一颗都会出问题：
+      · `w-6` —— 16→24（twMerge 盖过组件自带的 `w-4`）
+      · `ltr:translate-x-0 rtl:translate-x-0` —— 撤掉组件自带的 `-translate-x-1/2`：
+        宽 16 时它把 rail 居中到侧栏边线（盒 247..263）；宽 24 后若照旧居中
+        （试 `-right-6` → 243..267）会把侧栏菜单按钮右缘 4px 盖在下面，
+        再若只改 `-right-3` 更糟：231..255 直接把「新建伙伴」按钮中心盖死（实测点不动）。
+        撤掉 translate 后盒 = 247..271（全在侧栏外、内容区侧），menu 按钮右缘 247 不碰，
+        board 的首个可交互元素从 272 开始也不碰（elementFromPoint 扫过 247..271 整带）。
+      · `after:start-2` —— 那道 hover 2px 线原本在 `start-1/2`（= 255，贴边线）；
+        盒向右挪了 4px 后改 `start-2`（247+8=255）把线拉回原地，展开/收起两态都对齐。
+    -->
+    <Sidebar.Rail class="w-6 ltr:translate-x-0 rtl:translate-x-0 after:start-2" />
   </Sidebar.Root>
 
   <!-- ════════════ 右侧：内容区 ════════════ -->
