@@ -23,7 +23,6 @@
 // ───────────────────────── 契约类型（镜像 Rust）─────────────────────────
 
 export type PostKind = "charter" | "notice" | "propose" | "reply";
-export type Evidence = "verified" | "inferred" | "unverified";
 export type PostState = "open" | "accepted" | "rejected" | "withdrawn";
 export type AuthorKind = "user" | "agent";
 
@@ -62,13 +61,7 @@ export type BoardPost = {
   authorId: string;
   title: string;
   body: string;
-  wish: string | null;
-  why: string | null;
-  evidence: Evidence | null;
-  scope: string | null;
-  ask: string | null;
-  cost: string | null;
-  refs: string[];
+  /** 生命周期（只有 propose 用；其它 kind 恒 open）—— 贴吧化之后它只是**纯标记** */
   state: PostState;
   decidedBy: string | null;
   decidedAt: string | null;
@@ -80,7 +73,6 @@ export type BoardPost = {
   supersedes: string | null;
   validUntil: string | null;
   reviewBy: string | null;
-  urgent: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -95,20 +87,16 @@ export type BoardView = {
 
 export type Thread = { post: BoardPost; replies: BoardPost[] };
 
-/** `board_create_post` 的入参（Rust `BoardPostInput`）。作者不在这里 —— 壳写死 user。 */
+/** `board_create_post` 的入参（Rust `BoardPostInput`）。作者不在这里 —— 壳写死 user。
+ *
+ * ⭐ 2026-12-27 贴吧化：**帖只要 title + body**（propose 的 wish / why / evidence / scope /
+ * ask / cost / refs 没了，`urgent` 也没了 —— 叫醒人改在正文里写 `@<id>` / `@all`）。
+ */
 export type BoardPostInput = {
   sectionId: string;
   kind: PostKind;
   title?: string;
   body?: string;
-  wish?: string;
-  why?: string;
-  evidence?: Evidence;
-  scope?: string;
-  ask?: string;
-  cost?: string;
-  refs?: string[];
-  urgent?: boolean;
   validUntil?: string;
   reviewBy?: string;
   /** charter / notice 改版：指向上一版 */
@@ -121,7 +109,6 @@ export type BoardPostInput = {
 export type NoticeEditInput = {
   title: string;
   body: string;
-  urgent: boolean;
   validUntil?: string;
   reviewBy?: string;
 };

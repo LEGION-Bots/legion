@@ -20,13 +20,6 @@ function basePost(over: Partial<BoardPost> & Pick<BoardPost, "id" | "kind">): Bo
     authorId: "user",
     title: "",
     body: "",
-    wish: null,
-    why: null,
-    evidence: null,
-    scope: null,
-    ask: null,
-    cost: null,
-    refs: [],
     state: "open",
     decidedBy: null,
     decidedAt: null,
@@ -36,7 +29,6 @@ function basePost(over: Partial<BoardPost> & Pick<BoardPost, "id" | "kind">): Bo
     supersedes: null,
     validUntil: null,
     reviewBy: null,
-    urgent: false,
     createdAt: now(),
     updatedAt: now(),
     ...over,
@@ -96,12 +88,7 @@ function seed() {
     authorKind: "agent",
     authorId: "er",
     title: "把 board 的测试挪到单独的 crate",
-    body: "core 的 board 测试越来越长。",
-    wish: "拆出 legion-board 测试模块",
-    why: "测试文件 2000 行，读起来慢",
-    evidence: "inferred",
-    ask: "cet",
-    refs: ["#1749"],
+    body: "core 的 board 测试越来越长，拆出 legion-board 测试模块吧 —— 测试文件 2000 行，读起来慢。@cet 你怎么看？",
   });
   const p2 = basePost({
     id: "post_propose_2",
@@ -110,11 +97,7 @@ function seed() {
     authorKind: "agent",
     authorId: "adai",
     title: "侧栏组可折叠",
-    body: "……",
-    wish: "部门多的时候折叠",
-    why: "侧栏会变长",
-    evidence: "verified",
-    ask: "user",
+    body: "部门多了侧栏会很长 —— 侧栏组能折叠一下？@user",
   });
   const r1 = basePost({
     id: "post_reply_1",
@@ -278,14 +261,6 @@ export const boardMockHandlers = {
       seq: maxSeq + 1,
       title: input.title ?? "",
       body: input.body ?? "",
-      wish: input.wish ?? null,
-      why: input.why ?? null,
-      evidence: input.evidence ?? null,
-      scope: input.scope ?? null,
-      ask: input.ask ?? null,
-      cost: input.cost ?? null,
-      refs: input.refs ?? [],
-      urgent: input.urgent ?? false,
       validUntil: input.validUntil ?? null,
       reviewBy: input.reviewBy ?? null,
       supersedes: prev ? prev.id : null,
@@ -376,7 +351,6 @@ export const boardMockHandlers = {
     if (!p) throw new Error(`公告不存在：${args.postId}`);
     p.title = args.input.title.trim();
     p.body = args.input.body.trim();
-    p.urgent = args.input.urgent;
     p.validUntil = args.input.validUntil?.trim() || null;
     p.reviewBy = args.input.reviewBy?.trim() || null;
     p.version += 1;
@@ -389,7 +363,12 @@ export const boardMockHandlers = {
       (x) => x.id === args.postId && x.sectionId === args.sectionId && x.kind === "notice",
     );
     if (i < 0) return false;
-    db.posts.splice(i, 1);
+    // 跟 core 一致：连它下面的回复一起删（不然 reply_to 悬空）
+    db.posts = db.posts.filter(
+      (x) => !(x.sectionId === args.sectionId && x.replyTo === args.postId),
+    );
+    const j = db.posts.findIndex((x) => x.id === args.postId);
+    db.posts.splice(j, 1);
     return true;
   },
 };

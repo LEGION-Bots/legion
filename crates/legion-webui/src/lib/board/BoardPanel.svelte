@@ -2,7 +2,14 @@
   /**
    * ⭐ 部门白板面板（P5：UX 打磨版）。
    *
-   * 版式（煊定的顺序）：**顶部成员头像条 → 章程置顶块 → 公告（置顶）→ propose 流（最新在上）**。
+   * 版式（煊定的顺序）：**顶部成员头像条 → 章程置顶块 → 公告（置顶）→ 帖流（最新在上）**。
+   *
+   * ## P10 改动（2026-12-27 贴吧化，F3）
+   *
+   * - 「提议」区 → **帖流**（`proposesHeading` 文案跟着改成「帖子」）；「发帖」开 PostDialog
+   * - 公告 / 章程只按 `kind` 置顶（纯显示）；公告上的 `urgent` 徽标没了（叫醒全员改正文 `@all`）
+   * - 发帖 / 发公告 / 改公告共用同一个 `PostDialog`（原 ProposeCreateDialog + NoticeDialog 合并）
+   * - 详情 dialog 改叫 `PostDetailDialog`
    *
    * ## P5 改动（煊 2026-12-24）
    *
@@ -60,9 +67,8 @@
   import MemberStrip from "./MemberStrip.svelte";
   import CharterDialog from "./CharterDialog.svelte";
   import MembersDialog from "./MembersDialog.svelte";
-  import NoticeDialog from "./NoticeDialog.svelte";
-  import ProposeDetailDialog from "./ProposeDetailDialog.svelte";
-  import ProposeCreateDialog from "./ProposeCreateDialog.svelte";
+  import PostDetailDialog from "./PostDetailDialog.svelte";
+  import PostDialog from "./PostDialog.svelte";
   import SectionEditDialog from "./SectionEditDialog.svelte";
 
   let {
@@ -82,9 +88,9 @@
 
   let membersOpen = $state(false);
   let sectionEditOpen = $state(false);
-  let noticeDialog = $state<{ editing: BoardPost | null } | null>(null);
+  /** 发帖 / 发公告 / 改公告 共用同一个 PostDialog（贴吧化 F1） */
+  let postDialog = $state<{ kind: "propose" | "notice"; editing: BoardPost | null } | null>(null);
   let charterDialog = $state<{ editing: BoardPost | null } | null>(null);
-  let proposeNewOpen = $state(false);
   let detail = $state<BoardPost | null>(null);
   let actionError = $state("");
 
@@ -414,7 +420,7 @@
         <div class="mb-2 flex items-center gap-2">
           <h3 class="text-sm font-medium">{f.noticesHeading}</h3>
           <span class="flex-1"></span>
-          <Button size="sm" onclick={() => (noticeDialog = { editing: null })} data-testid="board-new-notice">
+          <Button size="sm" onclick={() => (postDialog = { kind: "notice", editing: null })} data-testid="board-new-notice">
             {f.noticeNew}
           </Button>
         </div>
@@ -427,20 +433,13 @@
                 <div class="text-muted-foreground mb-1 flex flex-wrap items-center gap-2 text-xs">
                   <span class="text-foreground text-sm font-medium">{n.title}</span>
                   <span>v{n.version} · {authorText(n)} · {fmtShortTime(n.createdAt)}</span>
-                  {#if n.urgent}
-                    <Badge
-                      variant="secondary"
-                      class="h-auto rounded-full border-[color:var(--destructive)] bg-transparent px-1.5 py-0 text-[length:var(--fs-label)] font-normal text-[color:var(--destructive)]"
-                      >{f.urgentTag}</Badge
-                    >
-                  {/if}
                   {#if n.validUntil}
                     <span>{f.validUntil(n.validUntil)}</span>
                   {/if}
                   <span class="flex-1"></span>
                   <span class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                     {@render actionIcon(f.noticeEdit, "board-notice-edit", () =>
-                      (noticeDialog = { editing: n }),
+                      (postDialog = { kind: "notice", editing: n }),
                     )}
                     {@render actionIcon(
                       f.noticeDelete,
@@ -457,12 +456,15 @@
         {/if}
       </section>
 
-      <!-- propose 流（最新在上）—— 「提提议」在标题行右侧 -->
-      <section data-testid="board-proposes">
+      <!-- 帖流（最新在上）—— 「发帖」在标题行右侧 -->
+      <section data-testid="board-posts">
         <div class="mb-2 flex items-center gap-2">
           <h3 class="text-sm font-medium">{f.proposesHeading}</h3>
           <span class="flex-1"></span>
-          <Button size="sm" onclick={() => (proposeNewOpen = true)} data-testid="board-new-propose">
+          <Button
+            size="sm"
+            onclick={() => (postDialog = { kind: "propose", editing: null })}
+            data-testid="board-new-post">
             {f.proposeNew}
           </Button>
         </div>
@@ -477,7 +479,7 @@
                 role="button"
                 tabindex={0}
                 class="group relative cursor-pointer items-center"
-                data-testid="board-propose-row"
+                data-testid="board-post-row"
                 onclick={() => (detail = p)}
                 onkeydown={(e) => {
                   if (e.target !== e.currentTarget) return;
@@ -500,7 +502,7 @@
                         : tone === 'closed'
                           ? 'text-[color:var(--text-5)] line-through'
                           : ''}"
-                      data-testid="board-propose">{p.title}</span
+                      data-testid="board-post">{p.title}</span
                     >
                     {#if tone === "accepted"}
                       <Badge
@@ -523,7 +525,7 @@
                 <Item.Actions class="relative z-10 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   {@render actionIcon(
                     f.proposeDelete,
-                    "board-propose-delete",
+                    "board-post-delete",
                     (e) => {
                       e.stopPropagation();
                       void removePropose(p);
@@ -591,17 +593,19 @@
 {#if sectionEditOpen && board}
   <SectionEditDialog section={board.section} {roster} onClose={() => (sectionEditOpen = false)} />
 {/if}
-{#if noticeDialog}
-  <NoticeDialog sectionId={sectionId} editing={noticeDialog.editing} onClose={() => (noticeDialog = null)} />
+{#if postDialog}
+  <PostDialog
+    sectionId={sectionId}
+    initialKind={postDialog.kind}
+    editing={postDialog.editing}
+    onClose={() => (postDialog = null)}
+  />
 {/if}
 {#if charterDialog}
   <CharterDialog sectionId={sectionId} editing={charterDialog.editing} {roster} onClose={() => (charterDialog = null)} />
 {/if}
-{#if proposeNewOpen}
-  <ProposeCreateDialog {sectionId} onClose={() => (proposeNewOpen = false)} />
-{/if}
 {#if detail}
-  <ProposeDetailDialog {sectionId} post={detail} onClose={() => (detail = null)} />
+  <PostDetailDialog {sectionId} post={detail} onClose={() => (detail = null)} />
 {/if}
 
 <style>

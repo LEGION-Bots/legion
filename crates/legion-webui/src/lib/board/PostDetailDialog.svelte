@@ -1,13 +1,13 @@
 <script lang="ts">
   /**
-   * ⭐ propose 详情（P5）—— 标准 dialog 壳 + 待办抽屉同款输入框。
+   * ⭐ 帖详情 —— 标准 dialog 壳 + 待办抽屉同款输入框。
    *
    * 版式（煊 2026-12-24）：
    *
    * ```
    * Dialog.Content  grid-rows-[auto_minmax(0,1fr)_auto] max-h-[90vh]
    *   Dialog.Header   固定（标题 + 作者·时间·状态）
-   *   中间楼层         flex-1 min-h-0 overflow-y-auto（正文 + 字段 + 回复列表）
+   *   中间楼层         flex-1 min-h-0 overflow-y-auto（正文 + 回复列表）
    *   Dialog.Footer   分色固定底栏 = 输入框（InputGroup + MarkdownInput；**只有回帖用它**，
    *                   壳同聊天 / 待办抽屉：`.composer-shell` + `focusRing="host"`）
    *                   toolbar：类型 Select（回复 / 采纳 / 驳回 / 撤回）+ 发送
@@ -16,7 +16,8 @@
    * ⭐ 拍板（采纳 / 驳回 / 撤回）落成一条**普通回复**（`[采纳]…` / `[驳回]…` / `[撤回]…`）——
    * 由 core 在拍板的同一事务里写；正文里不再有 outcome / 理由两行字段。
    *
-   * ⚠️ 只有 `propose` 能回帖（V7）—— 这里只有 propose 的详情。
+   * ⭐ 2026-12-27 贴吧化（F2）：wish / why / evidence / scope / ask / cost / refs 的
+   * 展示去掉了 —— 帖只剩正文，状态 `state` 只是一个纯标记（拍板按钮 / 回复流照旧）。
    */
   import { onMount } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
@@ -102,13 +103,6 @@
         : s === "rejected"
           ? b.stateRejected
           : b.stateWithdrawn;
-  }
-
-  function evidenceLabel(e: string | null): string {
-    if (e === "verified") return f.evidenceVerified;
-    if (e === "inferred") return f.evidenceInferred;
-    if (e === "unverified") return f.evidenceUnverified;
-    return "";
   }
 
   function kindLabel(k: ComposerKind): string {
@@ -206,7 +200,7 @@
 <Dialog.Root open={true} onOpenChange={(v) => !v && onClose()}>
   <Dialog.Content
     class="grid max-h-[90vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl"
-    data-testid="board-propose-detail"
+    data-testid="board-post-detail"
   >
     <Dialog.Header>
       <Dialog.Title>{cur.title}</Dialog.Title>
@@ -215,25 +209,11 @@
       </Dialog.Description>
     </Dialog.Header>
 
-    <!-- 可滚的楼层：正文 + 字段 + 回复列表（输入框不在这一层，钉在 Footer） -->
+    <!-- 可滚的楼层：正文 + 回复列表（输入框不在这一层，钉在 Footer） -->
     <div class="flex min-h-0 flex-col gap-4 overflow-y-auto py-2" data-testid="board-detail-scroll">
       {#if cur.body.trim()}
         <MarkdownBody source={cur.body} />
       {/if}
-
-      <div class="text-muted-foreground flex flex-col gap-1 text-sm">
-        {#if cur.wish}<div><strong>{f.wish}：</strong>{cur.wish}</div>{/if}
-        {#if cur.why}<div><strong>{f.why}：</strong>{cur.why}</div>{/if}
-        {#if cur.evidence}
-          <div><strong>{f.evidence}：</strong>{evidenceLabel(cur.evidence)}</div>
-        {/if}
-        {#if cur.scope}<div><strong>{f.scope}：</strong>{cur.scope}</div>{/if}
-        {#if cur.ask}<div><strong>{f.ask}：</strong>{cur.ask}</div>{/if}
-        {#if cur.cost}<div><strong>{f.cost}：</strong>{cur.cost}</div>{/if}
-        {#if cur.refs.length > 0}
-          <div><strong>{f.refs}：</strong>{cur.refs.join(" · ")}</div>
-        {/if}
-      </div>
 
       <!-- 回复（时间正序；拍板也落成一条普通回复在这里） -->
       <div class="border-t pt-3">

@@ -174,7 +174,7 @@ export const boardStore = {
     return post;
   },
 
-  /** 改一条公告 —— 版本 +1；urgent 勾了就叫醒全员（除作者），没勾不发。 */
+  /** 改一条公告 —— 版本 +1；叫醒改正文 `@`（只叫醒新加进去的那些）。 */
   async editNotice(sectionId: string, postId: string, input: NoticeEditInput): Promise<BoardPost> {
     const post = await ipc.call("boardEditNotice", { sectionId, postId, input });
     await this.loadBoard(sectionId);
