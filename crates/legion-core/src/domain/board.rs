@@ -189,7 +189,7 @@ pub struct BoardPost {
     pub id: String,
     pub section_id: String,
     pub kind: PostKind,
-    /// `kind = reply` 时指它回的那条 propose。
+    /// `kind = reply` 时指它回的那条顶层帖。
     pub reply_to: Option<String>,
     /// per-section 单调（读游标用）。
     pub seq: i64,
@@ -234,7 +234,7 @@ pub struct BoardPostInput {
     /// charter / notice 改版：指向上一版。
     #[serde(default)]
     pub supersedes: Option<String>,
-    /// `kind = reply` 时必填：回哪条 propose。
+    /// `kind = reply` 时必填：回哪条顶层帖。
     #[serde(default)]
     pub reply_to: Option<String>,
 }

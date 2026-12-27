@@ -1069,7 +1069,7 @@ fn non_empty(s: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 回一条 propose（[`create_post`] 的窄门：kind 写死 `reply`）。
+/// 回一条顶层帖（[`create_post`] 的窄门：kind 写死 `reply`）。
 pub fn reply(
     db: &Db,
     section_id: &str,
@@ -1397,10 +1397,16 @@ fn delete_notice_in(c: &Connection, section_id: &str, post_id: &str) -> Result<b
             "这是旧版公告（已被新版取代）—— 删当前版".into(),
         ));
     }
-    let n = c.execute(
+    let tx = c.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM board_post WHERE section_id = ?1 AND reply_to = ?2",
+        params![section_id, post_id],
+    )?;
+    let n = tx.execute(
         "DELETE FROM board_post WHERE id = ?1 AND section_id = ?2",
         params![post_id, section_id],
     )?;
+    tx.commit()?;
     Ok(n > 0)
 }
 
@@ -1989,6 +1995,20 @@ mod tests {
                 .id,
         );
         assert!(matches!(e, Err(BoardError::Invalid(_))), "只删公告");
+    }
+
+    #[test]
+    fn delete_notice_连回复一起删_有回复也不报外键错() {
+        let db = mem();
+        let s = mk_section(&db, "开发", &["cet"]);
+        let n = create_post(&db, &notice_input(&s.section.id, "能回的公告"), &user()).unwrap();
+        let r = reply(&db, &s.section.id, &n.id, "回一句", &agent("cet")).unwrap();
+        assert!(delete_notice(&db, &s.section.id, &n.id).unwrap());
+        assert!(post(&db, &s.section.id, &n.id).unwrap().is_none());
+        assert!(
+            post(&db, &s.section.id, &r.id).unwrap().is_none(),
+            "回复跟着公告一起没了"
+        );
     }
 
     #[test]
@@ -2985,6 +3005,46 @@ mod tests {
         .unwrap();
         assert_eq!(cursor(&db, "s1", "cet").unwrap().last_seq, 9, "max(3, 9)");
         assert_eq!(cursor(&db, "s1", "er").unwrap().last_seq, 8, "max(8, 2)");
+    }
+
+    #[test]
+    fn v4_迁移_走_migrate_记账路径_v3_到_v4() {
+        // 端到端：先跑到 v3 并写一条旧两列水位，再调 migrate() —— 版本号真从 3 走到 4
+        let db = Db::open_in_memory().expect("内存库");
+        todo::migrate(&db).expect("todo 迁移"); // V2/V3 的建表引用 todo_list
+        db.migrate(MODULE, 1, V1).unwrap();
+        db.migrate(MODULE, 2, V2).unwrap();
+        db.migrate(MODULE, 3, V3).unwrap();
+        assert_eq!(db.schema_version(MODULE).unwrap(), 3);
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO board_section (id, name, sort_order, created_at) VALUES ('s1', '开发', 0, 't')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO board_read (section_id, agent_id, last_propose_seq, last_reply_seq, updated_at) VALUES ('s1', 'cet', 2, 6, 't')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        migrate(&db).unwrap();
+        assert_eq!(db.schema_version(MODULE).unwrap(), 4);
+        assert_eq!(cursor(&db, "s1", "cet").unwrap().last_seq, 6, "max(2, 6)");
+        let cols: Vec<String> = db
+            .with(|c| {
+                let mut stmt = c.prepare("SELECT name FROM pragma_table_info('board_read')")?;
+                let v = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(v)
+            })
+            .unwrap();
+        assert!(cols.iter().any(|c| c == "last_seq"), "新列在");
+        assert!(
+            cols.iter().any(|c| c == "last_propose_seq"),
+            "旧两列不 DROP（同 v3 deleted_at 先例）"
+        );
     }
 
     // ─────────── P1.1：建板顺手建 todo 列表 ───────────
