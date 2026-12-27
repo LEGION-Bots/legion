@@ -102,7 +102,7 @@ export const en: Messages = {
 
   chat: {
     empty: "No messages yet",
-    placeholder: "Say something…",
+    placeholder: "What can I do for you today? /skills or commands",
     voiceErrorTooLong: "Recording exceeded 120s — nothing was sent; please try a shorter one",
     voiceErrorGeneric: "Voice recognition failed",
     attach: "Attach",
