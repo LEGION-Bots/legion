@@ -63,6 +63,7 @@
     fmtShortTime,
     proposeTone,
     stripCharterMarker,
+    validUntilState,
     versionLabel,
     type BoardPost,
     type RosterEntry,
@@ -177,7 +178,7 @@
     if (!paneAsOverlay) paneOverlayOpen = false;
   });
 
-  /** 顶栏那颗开合按钮 / 栏头 ✕ / 浮层遮罩 —— 都走这里 */
+  /** 顶栏那颗开合按钮 / 浮层遮罩 —— 都走这里（⑥ #1784：右栏头的 ✕ 拆了，就剩顶栏 toggle 这一个入口） */
   function togglePane(): void {
     if (paneAsOverlay) {
       paneOverlayOpen = !paneOverlayOpen;
@@ -349,7 +350,7 @@
         variant="ghost"
         size="icon-sm"
         class={showPane
-          ? "aria-expanded:bg-[var(--brand-soft)] aria-expanded:text-[color:var(--primary)] hover:bg-[var(--brand-soft)]"
+          ? "aria-expanded:bg-[var(--accent)] aria-expanded:text-[color:var(--text-1)] hover:bg-[var(--accent)]"
           : undefined}
         title={showPane ? f.todoPaneHide : f.todoPaneShow}
         aria-label={showPane ? f.todoPaneHide : f.todoPaneShow}
@@ -363,8 +364,9 @@
   {/snippet}
 
   {#if boardStore.boardLoading && !board}
-    <!-- 加载态：Skeleton（#1789） -->
+    <!-- 加载态：Skeleton（1789）；⚠️ 读屏对 Skeleton 是空的，得配一句 sr-only（1803 复核 nit） -->
     <div class="flex flex-col gap-2 p-4" data-testid="board-loading" aria-busy="true">
+      <span class="sr-only">{f.loading}</span>
       <Skeleton class="h-4 w-32" />
       <Skeleton class="h-4 w-56" />
       <Skeleton class="h-4 w-40" />
@@ -399,10 +401,13 @@
         <p class="text-destructive text-sm" role="alert">{actionError}</p>
       {/if}
 
-      <!-- 章程置顶块 -->
-      <section class="rounded-lg border p-3" data-testid="board-charter">
+      <!-- 章程置顶块（② 三区同一种容器：圆角 10 + 1px --border-soft + --pane 底 + p-3） -->
+      <section
+        class="rounded-lg border border-[color:var(--border-soft)] bg-[var(--pane)] p-3"
+        data-testid="board-charter"
+      >
         <div class="mb-2 flex items-center gap-2">
-          <span class="text-xs font-medium">{f.charterHeading}</span>
+          <span class="text-[length:13px] font-semibold tracking-[0.01em]">{f.charterHeading}</span>
           {#if b.charters[0]}
             {@const c = b.charters[0]}
             <span class="text-muted-foreground text-xs">
@@ -427,7 +432,7 @@
         </div>
         {#if b.charters[0]}
           <!-- 阅读态把 `<! 表单生成>` 分割标记剔掉（#1789）；存储里的原文不动 -->
-          <MarkdownBody source={stripCharterMarker(b.charters[0].body)} />
+          <MarkdownBody source={stripCharterMarker(b.charters[0].body)} class="max-w-[65ch]" />
         {:else}
           <Empty.Root class="p-4" data-testid="board-charter-empty">
             <Empty.Header>
@@ -439,9 +444,15 @@
       </section>
 
       <!-- 公告（置顶）—— 「发公告」在标题行右侧 -->
-      <section data-testid="board-notices">
+      <section
+        class="rounded-lg border border-[color:var(--border-soft)] bg-[var(--pane)] p-3"
+        data-testid="board-notices"
+      >
         <div class="mb-2 flex items-center gap-2">
-          <h3 class="text-sm font-medium">{f.noticesHeading}</h3>
+          <h3 class="text-[length:13px] font-semibold tracking-[0.01em]">{f.noticesHeading}</h3>
+          <span class="text-muted-foreground text-[length:var(--fs-label)] tabular-nums"
+            >{b.notices.length}</span
+          >
           <span class="flex-1"></span>
           <Button size="sm" onclick={() => (postDialog = { kind: "notice", editing: null })} data-testid="board-new-notice">
             {f.noticeNew}
@@ -455,14 +466,25 @@
             </Empty.Header>
           </Empty.Root>
         {:else}
-          <div class="flex flex-col gap-2">
+          <div class="flex flex-col">
             {#each b.notices as n (n.id)}
-              <article class="group relative rounded-md border p-3" data-testid="board-notice">
+              <article
+                class="group relative border-t border-[color:var(--border-soft)] pt-2 first:border-t-0 first:pt-0"
+                data-testid="board-notice"
+              >
                 <div class="text-muted-foreground mb-1 flex flex-wrap items-center gap-2 text-xs">
                   <span class="text-foreground text-sm font-medium">{n.title}</span>
-                  <span>v{n.version} · {authorText(n)} · {fmtShortTime(n.createdAt)}</span>
+                  <!-- ④ #1784：列表 meta 不再露 `vN`（版本号只在详情 / 编辑处看） -->
+                  <span>{authorText(n)} · {fmtShortTime(n.createdAt)}</span>
                   {#if n.validUntil}
-                    <span>{f.validUntil(n.validUntil)}</span>
+                    {@const vu = validUntilState(n.validUntil, nowMs)}
+                    {#if vu.kind === "expired"}
+                      <span class="text-destructive">{f.validUntilExpired(vu.mmdd)}</span>
+                    {:else if vu.kind === "today"}
+                      <span>{f.validUntilToday}</span>
+                    {:else if vu.kind === "left"}
+                      <span>{f.validUntilLeft(vu.days)}</span>
+                    {/if}
                   {/if}
                   <span class="flex-1"></span>
                   <span class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
@@ -477,7 +499,7 @@
                     )}
                   </span>
                 </div>
-                <MarkdownBody source={n.body} />
+                <MarkdownBody source={n.body} class="max-w-[65ch]" />
               </article>
             {/each}
           </div>
@@ -485,9 +507,15 @@
       </section>
 
       <!-- 帖流（最新在上）—— 「发帖」在标题行右侧 -->
-      <section data-testid="board-posts">
+      <section
+        class="rounded-lg border border-[color:var(--border-soft)] bg-[var(--pane)] p-3"
+        data-testid="board-posts"
+      >
         <div class="mb-2 flex items-center gap-2">
-          <h3 class="text-sm font-medium">{f.proposesHeading}</h3>
+          <h3 class="text-[length:13px] font-semibold tracking-[0.01em]">{f.proposesHeading}</h3>
+          <span class="text-muted-foreground text-[length:var(--fs-label)] tabular-nums"
+            >{b.proposes.length}</span
+          >
           <span class="flex-1"></span>
           <Button
             size="sm"
@@ -504,12 +532,13 @@
             </Empty.Header>
           </Empty.Root>
         {:else}
-          <div class="flex flex-col gap-2">
+          <div class="flex flex-col">
             {#each b.proposes as p (p.id)}
               {@const tone = proposeTone(p.state)}
+              <div class="border-t border-[color:var(--border-soft)] first:border-t-0">
               <Item.Root
                 variant="outline"
-                class="group relative items-center"
+                class="group relative items-center rounded-none border-0"
                 data-testid="board-post-row"
               >
                 <!--
@@ -571,6 +600,7 @@
                   )}
                 </Item.Actions>
               </Item.Root>
+              </div>
             {/each}
           </div>
         {/if}
@@ -613,7 +643,7 @@
             </div>
           {/if}
           <section class="panel">
-            <BoardTodoPane todoListId={b.section.todoListId} {nowMs} onClose={togglePane} />
+            <BoardTodoPane todoListId={b.section.todoListId} {nowMs} />
           </section>
         </div>
       {/if}

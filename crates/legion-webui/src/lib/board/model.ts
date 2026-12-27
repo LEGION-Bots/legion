@@ -172,6 +172,8 @@ export const CHARTER_FORM_MARKER = "<! 表单生成>";
  * 只剔**整行就是标记**的那些行（前后空白不管），并把前后多出来的空行收成一行；
  * 没有标记 ⇒ 原样返回（纯纪律的旧版章程不走这条路也一样）。
  * ⚠️ 只是「怎么显示」，**不动存储**：编辑表单填的仍是带标记的原文。
+ * ⚠️ strip 后的 `.trim()` + 连续空行收成 `\n\n` 是**有意的归一化**（#1803 复核 nit）：
+ *    代码块里的连续空行也会被动到 —— 显示层的一步，不是保真搬字。
  */
 export function stripCharterMarker(body: string): string {
   const lines = body.replace(/\r\n/g, "\n").split("\n");
@@ -436,4 +438,90 @@ export function fmtShortTime(raw: string): string {
     minute: "2-digit",
     hour12: false,
   });
+}
+
+/**
+ * 公告 `validUntil` 的过期态（#1784；按**本地日历日**比，不按小时算 —— 两处各算一遍就会对不上）。
+ *
+ * | 区间 | kind |
+ * |---|---|
+ * | 早于今天 | `expired`（带 MM-DD）|
+ * | 等于今天 | `today` |
+ * | 晚于今天 | `left`（带 N）|
+ * | 认不出来（空 / 坏串）| `none` |
+ *
+ * ⚠️ 上面的正则**只管形状**（`YYYY-MM-DD`）：`2026-13-45` 这类会被 `new Date` 归一成
+ *    合法日（2027-02-14）算出个态来，不是 `none`。合法性归后端校验，这里不重做。
+ */
+export type ValidUntilState =
+  | { kind: "none" }
+  | { kind: "expired"; mmdd: string }
+  | { kind: "today" }
+  | { kind: "left"; days: number };
+
+export function validUntilState(raw: string, nowMs: number): ValidUntilState {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
+  if (!m) return { kind: "none" };
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const now = new Date(nowMs);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const due = new Date(y, mo - 1, d).getTime();
+  // ⚠️ round 不是 floor：夏令时那天差 23/25 小时，floor 会把「明天」算成「今天」
+  const diff = Math.round((due - today) / 86_400_000);
+  if (diff < 0) {
+    return { kind: "expired", mmdd: `${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}` };
+  }
+  if (diff === 0) return { kind: "today" };
+  return { kind: "left", days: diff };
+}
+
+/**
+ * 「这个伙伴已经在**别的**部门」→ `{ agentId: 部门名 }`（#1785 —— 一个伙伴只能在一个部门）。
+ *
+ * 纯函数（从 MemberPicker 抽出来，好单测）：`selfId` 是正在编辑的那个部门（新建部门传 `null`）。
+ */
+export function elsewhereMap(
+  sections: { id: string; name: string; members: string[] }[],
+  selfId: string | null,
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const s of sections) {
+    if (s.id === selfId) continue;
+    for (const m of s.members) map[m] = s.name;
+  }
+  return map;
+}
+
+/**
+ * 详情头部该不该露「采纳 / 驳回 / 撤回」（#1783）：**只有待拍板的普通帖**。
+ *
+ * ⚠️ 必须管 `kind`：公告 / 章程的 `state` 恒为 `open`（它们没有拍板这回事）—— 只看 state
+ *    的话公告也会露出拍板按钮，点了被后端 `decide_in` 的 kind 守卫拒。
+ */
+export function canDecide(post: { kind: PostKind; state: PostState }): boolean {
+  return post.kind === "propose" && post.state === "open";
+}
+
+/** 成员头像条最多直接露几个人（超出的折进 `+N` 圆片；#1784） */
+export const MEMBER_STRIP_MAX_VISIBLE = 8;
+
+/**
+ * 成员条切分（#1784）：前 `max` 个直接露、其余折成 `+N`。
+ * 纯函数 —— 组件里只管渲染，`8 人以内不出现 +N` 这条边界由这里的单测钉住。
+ */
+export function visibleMembers(
+  members: string[],
+  max = MEMBER_STRIP_MAX_VISIBLE,
+): { shown: string[]; hidden: string[] } {
+  return { shown: members.slice(0, max), hidden: members.slice(max) };
+}
+
+/**
+ * 名字列表的分隔符（按当前语言）：中文顿号、英文逗号 + 空格。
+ * 写死 `"、"` 的话 en 界面会出现 `5 more: A、B`。
+ */
+export function nameListSeparator(locale: string): string {
+  return locale.toLowerCase().startsWith("zh") ? "、" : ", ";
 }
