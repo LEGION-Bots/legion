@@ -8,7 +8,7 @@
  * | `ring-ring/50`（`lib/components/ui/` 22 条 + `tailwind.css` 3 条 + `TagInput` 1 条） | 50% alpha，环压在白底实测 **1.69:1** | 实色 `ring-ring` |
  * | `tailwind.css` 的 bubble `focus-visible:ring-ring/30` | 30% alpha | 实色 |
  * | `--ring` 浅色 | `oklch(0.65)` #8f8f8f —— 实色后压 `--sunken` 2.84 / `--secondary` 2.97 / `--bg` 2.60 ❌ | `oklch(0.60)` #808080 —— 全层 ≥ 3.17 ✅ |
- * | `MessagesPanel.svelte` `.card:focus-visible` | `var(--accent-line, var(--border))` → **1.26:1** ❌ | `var(--ring)` |
+ * | `MessagesPanel.svelte` `.card:focus-visible` | `var(--accent-line, var(--border))` → **1.26:1** ❌ | `var(--ring)`；#1793 nested-interactive 后该规则已删（卡不再可聚焦），环改由盖满卡的 Button（ui/button 的 `ring-ring`） |
  *
  * ## ⚠️ 为什么是「读 CSS 文本 + 算数」而不是渲染断言
  *
@@ -180,22 +180,23 @@ describe("③ WCAG 1.4.11：实心焦点环对每一层浅色底都 ≥ 3.0", ()
 
 // ─────────────────────────────── ④ 消息卡片的焦点圈 ───────────────────────────────
 
-describe("④ MessagesPanel `.card:focus-visible` 用 --ring（原 --accent-line → --border 只有 1.26:1）", () => {
+/**
+ * ⚠️ 2026-12-27（#1793 nested-interactive）：旧那条 `.card:focus-visible { outline: 2px solid var(--ring) }`
+ * 已删 —— 卡片本身不再可聚焦（focus 落在那颗盖满卡的 Button 上，环由 ui/button 的
+ * `focus-visible:ring-ring` 画）。这条锁：「不许回到 `.card` 自己画 outline」+ overlay 按钮还在。
+ */
+describe("④ MessagesPanel 的焦点圈：卡不再自己画 outline，改由盖满卡的 Button（ui/button 的 ring-ring）", () => {
   const msgPanel = stripCss(read("../messages/MessagesPanel.svelte"));
-  const rule = (() => {
-    const i = msgPanel.indexOf(".card:focus-visible");
-    if (i === -1) return "";
-    const j = msgPanel.indexOf("}", i);
-    return j === -1 ? "" : msgPanel.slice(i, j);
-  })();
 
-  it("规则存在", () => {
-    expect(rule, "切不出 .card:focus-visible 规则").not.toBe("");
+  it("旧那条 `.card:focus-visible` 规则不许回来（那时代它落过 `--border` 1.26:1）", () => {
+    expect(msgPanel).not.toMatch(/\.card:focus-visible/);
+    // ⚠️ 别写成全文件 not.toMatch(/var\(--accent-line/) —— `.refresh:hover` 还在用
+    //    `var(--accent-line, var(--border))`（另一回事，不是焦点环），会假红。
   });
 
-  it("outline 的颜色是 var(--ring)，不是 --border / --accent-line", () => {
-    expect(rule).toMatch(/outline:\s*2px\s+solid\s+var\(--ring\)/);
-    expect(rule).not.toMatch(/var\(--accent-line/);
+  it("整卡可点 = 盖满卡的 ghost Button（focus 落在它身上）", () => {
+    expect(msgPanel).toContain('data-testid="message-card-open"');
+    expect(msgPanel).toMatch(/class="pointer-events-auto absolute inset-0 h-auto w-auto rounded-\[var\(--r-sm\)\] p-0/);
   });
 });
 

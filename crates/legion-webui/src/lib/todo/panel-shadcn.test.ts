@@ -80,11 +80,16 @@ describe("接线不许丢（store 方法必须还有调用点）", () => {
     //    原来这里调的是 `toggleDone`：一颗裸的双向开关，done 点一下立刻变 pending，
     //    而 completedAt / approvedAt 都还在 —— 一次误触就把做好了的东西扔回待办。
     // ⚠️ 守门必须在**调用之前**：放后面等于没守（render 一遍都把状态改了）。
-    const guard = src.indexOf('if (item.status === "done") return;');
+    // ⚠️ 2026-12-27（#1793 nested-interactive）：整行可点改成盖满行的 Button 之后，done 时点圈
+    //    不再靠冒泡「落到行上」—— 圆圈自己把这一下变成「打开详情」（openItem）然后 return。
+    //    判据跟着行为走：guard 的语义是「done 进不到 markDone」，不是那一行字面。
+    const guard = src.search(
+      /if \(item\.status === "done"\) \{\s*todoStore\.openItem\(item\);\s*return;\s*\}/,
+    );
     const call = src.indexOf("todoStore.markDone(item)");
     expect(
       guard,
-      '找不到 `if (item.status === "done") return;` —— done 的圆圈必须锁死',
+      '找不到 `if (item.status === "done") { todoStore.openItem(item); return; }` —— done 的圆圈必须锁死且仍能打开详情',
     ).toBeGreaterThan(-1);
     expect(call, "找不到 markDone 调用").toBeGreaterThan(-1);
     expect(guard, "守门必须在调用之前 —— 放后面等于没守").toBeLessThan(call);
@@ -234,25 +239,22 @@ describe("看板卡片换成 shadcn Card", () => {
     expect(src).not.toMatch(/^\s*\.col-empty \{/m);
   });
 
-  it("卡片仍可点开详情（role/tabindex/键盘三件套没丢）", () => {
-    // ⚠️ 判据必须**限域**在 Card.Root 这一段里。
-    //    `tabindex="0"` 在**原生** div 上完全合法（左树那个 .row 就是这样的，Svelte 也推荐），
-    //    我第一版写成全文件 not.toMatch(/tabindex="0"/)，于是把第 1499 行那个合法原生 div 判红了
-    //    —— 判据自己跑出一片红，比不写判据更浪费人。限域之后只针对组件 props 这一层。
+  it("#1793 nested-interactive：看板卡片不再挂 role=button/tabindex（改一颗盖满卡的 Button 开详情）", () => {
     const cardBlock = src.match(/<Card\.Root[\s\S]*?<\/Card\.Root>/)?.[0] ?? "";
     expect(cardBlock, "Card.Root 段得先能切出来（切不到后面全是假绿）").not.toBe("");
 
-    expect(cardBlock).toMatch(/role="button"/);
-    // ⚠️ 必须是**表达式** `tabindex={0}`，不是字符串 `tabindex="0"`。
-    //    Card.Root 的 props 继承自 `HTMLAttributes<HTMLDivElement>`，类型是 number；
-    //    传字符串 svelte-check 当场红（Type 'string' is not assignable to type 'number'）。
-    //    2026-12-06 真踩到：跑完一轮闸门只有 typecheck 红，其余 9 道全绿。
-    expect(cardBlock).toMatch(/tabindex=\{0\}/);
-    expect(cardBlock, "Card.Root 上的 tabindex 不能写成字符串（props 要 number）").not.toMatch(
-      /tabindex="0"/,
+    // ⚠️ Card 里有 .ck / 星标两颗真 button —— 外层再挂 role=button + tabindex 就是 nested-interactive。
+    expect(cardBlock).not.toMatch(/role="button"/);
+    expect(cardBlock).not.toMatch(/tabindex=/);
+    expect(cardBlock).not.toMatch(/onkeydown/);
+
+    // 整卡可点 = 一颗盖满卡的 ghost Button（真 <button>，Enter/Space 原生就有）
+    expect(cardBlock).toMatch(
+      /<Button\s+variant="ghost"\s+class="pointer-events-auto absolute inset-0[^"]*"[^>]*data-testid="todo-card-open"/,
     );
-    // 键盘可达：role=button 的 div 要能 Enter/Space 打开
-    expect(cardBlock).toMatch(/onkeydown/);
+    expect(cardBlock).toMatch(/todoStore\.openItem\(item\)/);
+    // ring-inset：Card 是 overflow-hidden —— 环画在外侧会被裁掉
+    expect(cardBlock).toMatch(/ring-inset/);
   });
 });
 
@@ -899,5 +901,45 @@ describe("分组区标题 + 新建组按钮常显（煊 2026-12-07 派单）", (
     expect(zone, "组列表 #each 不能丢").toMatch(/\{#each tree\.groups as entry/);
     // 空态就是「啥都不渲染」—— 不许写死任何占位文案
     expect(zone, "不许写空态占位文案").not.toMatch(/空着|等第一个|还没有分组|暂无分组/);
+  });
+});
+
+/**
+ * #1793 nested-interactive（2026-12-27）—— axe 实测：列表 9 行 + 看板 12 张卡全是
+ * `role="button"` 的 div 里套着 `.ck` / 星标两颗真 button。
+ *
+ * 改法照 #1803（BoardTodoPane / BoardPanel 的先例）：外层不再挂 role=button + tabindex，
+ * 整行/整卡可点改成**一颗盖满行的 ghost Button**；`.row:hover` 仍靠后代 hover 生效。
+ * ⚠️ 锁四件：外层不许再出现 role="button"；两颗 overlay 必须在；`.row` pointer-events:none、
+ *    `.ck` / 星标 pointer-events:auto；焦点环不再画在 `.row` 自己身上。
+ */
+describe("#1793 nested-interactive：整行可点 = 盖满行的 Button（不再 role=button 套 button）", () => {
+  it('TodoPanel 里一处 `role="button"` 都不剩（列表行 + 看板卡片都不再是假按钮）', () => {
+    expect(src).not.toMatch(/role="button"/);
+  });
+
+  it("两个容器各有一颗盖满的 ghost Button（列表行 + 看板卡片）", () => {
+    expect(src).toContain('data-testid="todo-row-open"');
+    expect(src).toContain('data-testid="todo-card-open"');
+    // ⚠️ `pointer-events-auto` 不能省：`.row` 是 pointer-events:none（pointer-events 是继承属性）——
+    //    漏了它 overlay 也变成 none，真鼠标点上去 elementFromPoint 落到 .row，整行点不动（实测过）。
+    const opens = src.match(/class="pointer-events-auto absolute inset-0 h-auto w-auto[^"]*"/g) ?? [];
+    expect(opens.length, "两颗 overlay Button（列表行 + 看板卡片）").toBe(2);
+    expect(opens.every((c) => c.includes("ring-inset"))).toBe(true);
+  });
+
+  it("`.row` 让出指针事件、`.ck` / 星标各自 auto 收回", () => {
+    const row = src.match(/\.row \{[\s\S]*?\}/)?.[0] ?? "";
+    expect(row, "切不出 .row 规则").not.toBe("");
+    expect(row, ".row 不再吃指针事件（点击要落到 overlay Button 上）").toMatch(
+      /pointer-events:\s*none/,
+    );
+    const ck = src.match(/\.ck \{[\s\S]*?\}/)?.[0] ?? "";
+    expect(ck).toMatch(/pointer-events:\s*auto/);
+    expect(src, "星标 Button 要 pointer-events-auto").toMatch(/pointer-events-auto absolute top-\[10px\]/);
+  });
+
+  it("焦点环改由 Button 自己画（`.row:focus-visible` 的 outline 那条已删）", () => {
+    expect(src).not.toMatch(/\.row:focus-visible/);
   });
 });
