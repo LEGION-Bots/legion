@@ -947,6 +947,27 @@ body {
   }
 }
 
+/* ════════ 侧栏（壳）—— 系统「减少动态效果」时停掉 transition ════════ */
+/**
+ * #1793 · `verify_reduced_motion`：在 `prefers-reduced-motion: reduce` 下，侧栏里还有 18 个
+ * 元素带着 CSS transition，全部来自 `ui/sidebar` 的 shadcn 默认类：
+ *   · sidebar-container `transition-[left,right,width]`（收起/展开时会滑）
+ *   · sidebar-menu-button / sidebar-group-label / sidebar-group-action / sidebar-menu-action
+ *   · sidebar-rail `transition-all`
+ * 它们在 ui/sidebar 里（组件区，不属本层），所以在壳这边一刀兜住：
+ * 只把 `transition-duration` 压到 0 —— 注意是「缩短到 0」不是改 `transition-property: none`
+ * （见到 transition 本身就当「还在动」的探针会跟着听不到）；不动 `animation`，侧栏里没有
+ * 需要停的 animation。
+ *
+ * 选择器用 `data-slot="sidebar"`（sidebar.svelte 根节点固定带），**不能**写到
+ * `sidebar-wrapper` —— 那个 wrapper 也是内容区的祖先，会把全站罩进来。
+ */
+@media (prefers-reduced-motion: reduce) {
+  [data-slot="sidebar"] * {
+    transition-duration: 0s !important;
+  }
+}
+
 /* ════════ 输入框外壳（聊天 / 待办新建 / 笔记抽屉 三处共用一份） ════════ */
 /**
  * 焦点环 —— 画在**壳**（`.composer-shell`）上，不画在编辑器里。
