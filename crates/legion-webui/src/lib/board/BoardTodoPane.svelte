@@ -156,7 +156,7 @@
   {:else if todoStore.items.length === 0}
     <p class="text-muted-foreground flex-1 px-4 text-xs">{f.todoPaneEmpty}</p>
   {:else}
-    <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+    <div class="-mt-1 min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2">
       {#each LIST_GROUP_ORDER as key (key)}
         {#if groups[key].length > 0}
           {@const collapsed = todoStore.isGroupCollapsed(key)}

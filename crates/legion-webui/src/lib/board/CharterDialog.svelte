@@ -178,7 +178,7 @@
         <Dialog.Description>{f.charterHint}</Dialog.Description>
       </Dialog.Header>
 
-      <Field.FieldGroup class="min-h-0 gap-5 overflow-y-auto py-2">
+      <Field.FieldGroup class="-mx-1 min-h-0 gap-5 overflow-y-auto px-1 py-2">
         <!-- 标题 -->
         <Field.Field data-invalid={titleMissing ? "true" : undefined}>
           <Field.FieldLabel for="bc-title">{f.charterTitleLabel}</Field.FieldLabel>

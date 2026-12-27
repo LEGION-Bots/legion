@@ -337,7 +337,7 @@
                   <Plus class="size-4" />
                 </Button>
               </div>
-              <div class="flex min-h-0 flex-col gap-1 @2xl:overflow-y-auto">
+              <div class="-m-1 flex min-h-0 flex-col gap-1 @2xl:overflow-y-auto p-1">
                 {#each rows as r (r.id)}
                 <!--
                   ⚠️ 用 `Button` 而不是裸 `<button>` —— 裸元素闸门（`check:tokens` ④）。

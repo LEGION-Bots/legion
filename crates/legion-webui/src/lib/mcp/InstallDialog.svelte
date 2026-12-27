@@ -743,7 +743,7 @@
           把当时的内容当一条用户消息发给选中的 agent（公共 ⇒ 总管）。
         -->
         <div class="flex flex-col gap-2 py-1" data-testid="mcp-install-prompt-pane">
-          <Field.FieldGroup class="max-h-[66vh] gap-4 overflow-y-auto py-1 pr-1">
+          <Field.FieldGroup class="-mx-1 max-h-[66vh] gap-4 overflow-y-auto px-1 py-1">
             <!-- 装给谁（题词态：说明发给谁） -->
             <Field.Field>
               <Field.FieldLabel>{t().mcp.installOwner}</Field.FieldLabel>
@@ -793,7 +793,7 @@
           {/if}
         </div>
       {:else}
-      <Field.FieldGroup class="max-h-[66vh] gap-4 overflow-y-auto py-1 pr-1">
+      <Field.FieldGroup class="-mx-1 max-h-[66vh] gap-4 overflow-y-auto px-1 py-1">
         {#if jsonExtra}
           <!-- 多条时那句「用了第一个」—— 解析完就吃掉等于静默 -->
           <span class="text-muted-foreground text-xs" data-testid="mcp-install-json-note"

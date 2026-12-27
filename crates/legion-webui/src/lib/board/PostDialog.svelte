@@ -177,7 +177,7 @@
         <Dialog.Description>{f.postDialogDesc}</Dialog.Description>
       </Dialog.Header>
 
-      <Field.FieldGroup class="min-h-0 gap-5 overflow-y-auto py-2">
+      <Field.FieldGroup class="-mx-1 min-h-0 gap-5 overflow-y-auto px-1 py-2">
         {#if !editing}
           <Field.Field>
             <Field.FieldLabel for="bp-kind">{f.postKindLabel}</Field.FieldLabel>

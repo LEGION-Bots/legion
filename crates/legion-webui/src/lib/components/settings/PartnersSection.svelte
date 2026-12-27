@@ -931,7 +931,7 @@
     {/if}
 
     <!-- 行 -->
-    <div class="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pb-2.5">
+    <div class="-mt-1 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pt-1 pb-2.5">
       {#if !loaded}
         <!-- ① 还在找 —— 不假装「没有伙伴」 -->
         <div class="text-muted-foreground px-2 py-6 text-center text-xs" data-testid="partners-loading">

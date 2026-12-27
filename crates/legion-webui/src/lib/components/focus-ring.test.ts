@@ -262,3 +262,43 @@ describe("⑥ todo 左树的溢出容器留了 gutter（环画在盒子外，贴
     });
   }
 });
+
+// ────────────────── ⑦ 其余 8 个界面：滚动容器留 gutter（#1812） ──────────────────
+//
+// #1810 只补了 todo 左树那 3 个容器；#1812（hemo 扫出 53 处 / 9 个界面）其余 8 个界面
+// 的裁剪在 2026-12-27 补齐。模式一样：环画在盒子外 → overflow 容器得留 1 格（4px）
+// 内边距，并用负外边距抵掉，画面位置不变（左边/上边实测 0 位移）。
+// 这一层只锁「类名在不在」；真渲染的 clipped=0 对照写在 PR（hemo 的探针 + 巡场脚本）。
+
+describe("⑦ 其余 8 个界面的滚动容器留 gutter（#1812）", () => {
+  const spots: Array<[string, string]> = [
+    ["../board/BoardTodoPane.svelte", '<div class="-mt-1 min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2">'],
+    ["../board/CharterDialog.svelte", '<Field.FieldGroup class="-mx-1 min-h-0 gap-5 overflow-y-auto px-1 py-2">'],
+    ["../board/NewSectionDialog.svelte", '<Field.FieldGroup class="-mx-1 min-h-0 gap-5 overflow-y-auto px-1 py-2">'],
+    ["../board/PostDialog.svelte", '<Field.FieldGroup class="-mx-1 min-h-0 gap-5 overflow-y-auto px-1 py-2">'],
+    ["../board/SectionEditDialog.svelte", '<Field.FieldGroup class="-mx-1 min-h-0 gap-5 overflow-y-auto px-1 py-2">'],
+    ["../signature/WorkSignatureDialog.svelte", '<div class="-m-1 flex max-h-72 flex-col gap-1 overflow-y-auto p-1">'],
+    [
+      "../components/settings/PartnersSection.svelte",
+      '<div class="-mt-1 flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pt-1 pb-2.5">',
+    ],
+    [
+      "../components/settings/ProvidersSection.svelte",
+      '<div class="-m-1 flex min-h-0 flex-col gap-1 @2xl:overflow-y-auto p-1">',
+    ],
+  ];
+
+  for (const [rel, needle] of spots) {
+    it(`${rel.split("/").pop()} 的滚动容器有 gutter（4px + 负外边距抵回）`, () => {
+      const s = stripCss(read(rel));
+      expect(s, `没找到改后的容器行 → 有人改回去了 / 换了写法`).toContain(needle);
+    });
+  }
+
+  it("InstallDialog 两个 FieldGroup（表单页签 + 题词页签）都给了左 gutter", () => {
+    const s = stripCss(read("../mcp/InstallDialog.svelte"));
+    const needle = '<Field.FieldGroup class="-mx-1 max-h-[66vh] gap-4 overflow-y-auto px-1 py-1">';
+    expect(s.split(needle).length - 1, "两处要都在").toBe(2);
+    expect(s, "原写法（左侧 0 padding）没清掉").not.toContain("overflow-y-auto py-1 pr-1");
+  });
+});
