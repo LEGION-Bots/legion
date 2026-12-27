@@ -30,6 +30,7 @@
   import { getManagers } from "$lib/managers/managers.svelte";
   import { fmtShortTime, proposeTone, type BoardPost, type PostState, type Thread } from "./model";
   import { boardStore } from "./store.svelte";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
 
   type ComposerKind = "reply" | "accepted" | "rejected" | "withdrawn";
 
@@ -53,6 +54,10 @@
   let kind = $state<ComposerKind>("reply");
   let busy = $state(false);
   let composerApi: MarkdownInputApi | null = $state(null);
+  /** 关前确认「放弃未保存的修改？」（#1786）—— 输入框里有草稿才算脏 */
+  let confirmDiscard = $state(false);
+  /** 本 dialog 自己的 open（`bind:open`）—— 关掉那一下要能把它拉回来（见 requestClose） */
+  let open = $state(true);
 
   const cur = $derived(thread?.post ?? post);
   const replies = $derived(thread?.replies ?? []);
@@ -135,6 +140,14 @@
     void reload();
   });
 
+  /** 关之前：输入框里有草稿就先问一句，空的直接关 */
+  function requestClose(): void {
+    if (text.trim() !== "") {
+      confirmDiscard = true;
+      open = true;
+    } else onClose();
+  }
+
   /** 真正的提交（正文来自 MarkdownInput 的 onsubmit）。 */
   async function send(md: string): Promise<void> {
     const trimmed = md.trim();
@@ -197,7 +210,7 @@
   </div>
 {/snippet}
 
-<Dialog.Root open={true} onOpenChange={(v) => !v && onClose()}>
+<Dialog.Root bind:open onOpenChange={(v) => !v && requestClose()}>
   <Dialog.Content
     class="grid max-h-[90vh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-xl"
     data-testid="board-post-detail"
@@ -271,3 +284,20 @@
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
+
+{#if confirmDiscard}
+  <ConfirmDialog
+    testid="board-post-detail-discard"
+    title={f.discardTitle}
+    body={f.discardBody}
+    confirmLabel={f.discardConfirm}
+    cancelLabel={f.discardKeep}
+    onCancel={() => (confirmDiscard = false)}
+    onConfirm={() => {
+      confirmDiscard = false;
+      composerApi?.clear();
+      text = "";
+      onClose();
+    }}
+  />
+{/if}
