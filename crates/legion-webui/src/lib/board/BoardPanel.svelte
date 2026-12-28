@@ -69,6 +69,7 @@
     type RosterEntry,
   } from "./model";
   import { boardStore } from "./store.svelte";
+  import { sectionMentionRoster } from "./mention";
   import MemberStrip from "./MemberStrip.svelte";
   import CharterDialog from "./CharterDialog.svelte";
   import PostDetailDialog from "./PostDetailDialog.svelte";
@@ -90,6 +91,9 @@
   const f = $derived(t().board);
   /** 只信任「正是这个部门的板」（换部门时旧板还在 store 里，不能拿错） */
   const board = $derived(boardStore.board?.section.id === sectionId ? boardStore.board : null);
+
+  /** 本部门成员的名册行（按 `section.members` 顺序）—— 发帖对话框的 `@` 候选用 */
+  const mentionMembers = $derived(board ? sectionMentionRoster(board.section.members, roster) : []);
 
   let sectionEditOpen = $state(false);
   /** 发帖 / 发公告 / 改公告 共用同一个 PostDialog（贴吧化 F1） */
@@ -664,6 +668,7 @@
     sectionId={sectionId}
     initialKind={postDialog.kind}
     editing={postDialog.editing}
+    members={mentionMembers}
     onClose={() => (postDialog = null)}
   />
 {/if}

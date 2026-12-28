@@ -3495,7 +3495,7 @@ export const zh = {
     proposesEmpty: "还没有帖子",
     proposeNew: "发帖",
     proposeDialogTitle: "发帖",
-    proposeBodyPlaceholder: "正文（支持 markdown；@他 叫醒人、@all 叫醒全员）",
+    proposeBodyPlaceholder: "正文（支持 markdown；打 @ 选成员叫醒、@all 叫醒全员）",
     proposeSubmit: "发帖",
     proposeDelete: "删除帖子",
     proposeDeleteConfirm: "它下面的回复会一起删掉，不能恢复。",
@@ -3548,7 +3548,9 @@ export const zh = {
     /** 表单：必填缺项的字段级提示（#1788） */
     fieldRequired: "请填写这一项",
     charterNeedContent: "至少写一块内容（项目纪律 / 项目目录 / 分工）",
-    postDialogDesc: "写标题和正文发一条帖；正文里 @成员 叫醒他、@all 叫醒全员",
+    postDialogDesc: "写标题和正文发一条帖；正文里打 @ 选成员叫醒他、@all 叫醒全员",
+    mentionAll: "全员",
+    mentionListLabel: "叫醒成员",
     newSectionDesc: "给新部门起名，并挑出成员与领队",
     sectionEditDesc: "改部门名称、成员和领队",
 
