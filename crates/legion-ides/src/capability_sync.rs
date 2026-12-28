@@ -303,11 +303,8 @@ impl CapabilitySyncHook {
     /// 不是测「开关对齐对不对」。这两件事本来就该分开验。
     pub fn on_turn_start(&self) -> CapabilityReport {
         // ① 计数清零**先做**：哪怕下面 add/remove 出问题，本轮也该从 0 开始数。
-        //    ⚠️ 两个能力**各清各的** —— 共用一个计数器会让「查了 1 次工商」
-        //    把「搜 1 次线索」的额度吃掉。
-        if let Some(rt) = &self.websearch {
-            rt.begin_turn();
-        }
+        //    ⚠️ 只剩 datapro 还有单轮上限了 —— websearch 的那个
+        //    （`MAX_CALLS_PER_TURN`）2026-12-28 已按煊拍板整个取消，没计数可清。
         if let Some(rt) = &self.datapro {
             rt.begin_turn();
         }
@@ -415,7 +412,6 @@ impl Hook for CapabilitySyncHook {
 mod tests {
     use super::*;
     use legion_core::domain::datapro_tools::MAX_CALLS_PER_TURN as DP_MAX;
-    use legion_core::domain::websearch_tools::MAX_CALLS_PER_TURN as WS_MAX;
     use legion_core::preferences::Preferences;
     use std::collections::BTreeMap;
 
@@ -594,50 +590,28 @@ mod tests {
         assert!(has(&e.set, datapro_tools::NAME));
     }
 
-    // ── 计数分开 ───────────────────────────────────────────
+    // ── 计数清零 ───────────────────────────────────────────
+    //
+    // ⚠️ 2026-12-28：websearch 的单轮上限已按煊拍板取消（`MAX_CALLS_PER_TURN` 删了）。
+    // 原先这里有两条：「turn_start_两个能力各自清零」与「两个能力额度不互相抢」
+    // —— 测的都是「websearch 和 datapro 各有自己的额度池」。现在只剩 datapro 一个池，
+    // 所以只剩「hook 在 turn 边界把它清零」这一条要验。
 
     #[test]
-    fn turn_start_两个能力各自清零() {
+    fn turn_start_清掉调研的计数() {
         let e = env();
         set_flags(e.dir.path(), Some(true), Some(true));
         let h = hook(&e);
 
-        // 假装上一轮两个都用满了
-        for _ in 0..WS_MAX {
-            e.ws.take_call();
-        }
+        // 假装上一轮用满了
         for _ in 0..DP_MAX {
             e.dp.take_call();
         }
-        assert!(e.ws.take_call().is_some(), "前提：联网已撞上限");
         assert!(e.dp.take_call().is_some(), "前提：调研已撞上限");
 
         h.on_turn_start();
 
-        assert!(e.ws.take_call().is_none(), "turn 开始必须清联网的计数");
         assert!(e.dp.take_call().is_none(), "turn 开始必须清调研的计数");
-    }
-
-    /// ⚠️ 两个计数**不能共用一个池**：用户做一次调研时，查一次工商
-    /// 不该把「搜线索」的额度也吃掉。
-    #[test]
-    fn 两个能力额度不互相抢() {
-        let e = env();
-        set_flags(e.dir.path(), Some(true), Some(true));
-        let h = hook(&e);
-        h.on_turn_start();
-
-        // 把调研那两个额度用光
-        for _ in 0..DP_MAX {
-            assert!(e.dp.take_call().is_none());
-        }
-        assert!(e.dp.take_call().is_some(), "调研该满了");
-
-        // 联网的额度一次都没动过
-        assert!(
-            e.ws.take_call().is_none(),
-            "⚠️ 调研用满不该让联网也用不了 —— 两个额度池必须分开"
-        );
     }
 
     // ── 保守方向 ───────────────────────────────────────────

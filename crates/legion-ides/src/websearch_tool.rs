@@ -4,13 +4,13 @@
 //!
 //! | 类型 | 是什么 | 谁持有 |
 //! |---|---|---|
-//! | [`WebSearchRuntime`] | **跨轮的状态**：数据根（读开关）+ 本轮调用计数 | hook 与执行体**共用一个 `Arc`** |
+//! | [`WebSearchRuntime`] | **跨轮的状态**：数据根（读开关）+ 它是哪个 agent | hook 与执行体**共用一个 `Arc`** |
 //! | [`LegionWebSearchTool`] | 执行体（`impl Tool`） | `legion_toolset()` 装一份 |
 //! | [`CapabilitySyncHook`](crate::capability_sync) | turn 边界按开关 add/remove（#867 之后管两个能力） | 装配时装进 agent |
 //!
-//! ⚠️ **计数不能放在工具实例的 `&self` 里**：`Tool::call` 拿不到 turn 上下文，
-//! 它永远不知道「现在是第几轮」。所以「一轮 5 次」这个闸必须由**知道 turn 边界的那一方**
-//! （hook 的 `TurnStart`）负责清零，工具只负责 +1 和判断。
+//! ⚠️ 2026-12-28 煊拍板：**websearch 没有单轮次数上限**。原来那个「一轮 5 次」
+//! 的硬闸（`round_calls` 计数 + hook 在 `TurnStart` 清零 + `round_limit` 信封）
+//! 已经整个删掉 —— 它挡了 17 次真实调查。`WebSearchRuntime` 现在只管开关。
 //!
 //! # ⚠️ 别在这里造第二份 token 缓存 / 别自己拼 base URL
 //!
@@ -45,15 +45,12 @@
 //! 早先这里写的是「现在的情况」—— 自 #37 上线起那句就过期了。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::{json, Value};
-
-use legion_core::domain::websearch_tools::MAX_CALLS_PER_TURN;
 
 use crate::dgc_account::{DgcAccount, DgcError, DgcResponse};
 use crate::tools::platform_spec;
@@ -87,7 +84,8 @@ const DEFAULT_COUNT: u32 = 3;
 /// |---|---|---|
 /// | `data_root` | 执行体（不需要）／hook（读开关） | 构造时定 |
 /// | `agent_id` | **`enabled()` 拿它去查自己那一格** | 构造时定（永不变） |
-/// | `round_calls` | 执行体（判上限） | hook 在 `TurnStart` 清零 |
+///
+/// （原先还有一行 `round_calls` —— 单轮次数上限的计数器，2026-12-28 随上限一起删了。）
 ///
 /// ## ⚠️ `agent_id` 是**构造时绑死**的，这不是「构造时读书」
 ///
@@ -115,8 +113,6 @@ pub struct WebSearchRuntime {
     /// 生产路径永远给得出（`agent.id` 从装配点直接进来，issue #222 之后
     /// 身份不再从落盘结构里借）；`None` 只会出现在探针里。
     agent_id: Option<String>,
-    /// 本轮已调用次数。`Relaxed` 够了 —— 它不是同步原语，只是一个闸门计数器。
-    round_calls: AtomicUsize,
 }
 
 impl WebSearchRuntime {
@@ -128,7 +124,6 @@ impl WebSearchRuntime {
         Self {
             data_root: data_root.into(),
             agent_id,
-            round_calls: AtomicUsize::new(0),
         }
     }
 
@@ -186,26 +181,6 @@ impl WebSearchRuntime {
                 );
                 false
             }
-        }
-    }
-
-    /// 新的一轮开始 —— 计数清零。**只有 hook 该调它**。
-    pub fn begin_turn(&self) {
-        self.round_calls.store(0, Ordering::Relaxed);
-    }
-
-    /// 本轮还有额度吗？有就消耗一次。
-    ///
-    /// 返回 `None` = 还有额度；`Some(已用次数)` = 撞上限了。
-    ///
-    /// ⚠️ `pub(crate)` 而不是 `pub`：只有钩子（同 crate）和本文件的测试需要它，
-    /// 外面（工具表 / 前端）不该能直接拨这个计数器。
-    pub(crate) fn take_call(&self) -> Option<usize> {
-        let used = self.round_calls.fetch_add(1, Ordering::Relaxed) + 1;
-        if used > MAX_CALLS_PER_TURN {
-            Some(used - 1)
-        } else {
-            None
         }
     }
 }
@@ -437,12 +412,12 @@ fn explain(e: &DgcError) -> (&'static str, String, &'static str) {
         DgcError::Status { code: 429, .. } => (
             "rate_limited",
             "搜索太频繁（429，限流 60 次/分钟）".to_string(),
-            "稍后再试。⚠️ **别自动重试** —— 退避重试会更久才恢复",
+            "限流窗口 1 分钟 / 60 次 —— 退避重试只会更久才恢复",
         ),
         DgcError::Status { code: 502, body } => (
             "upstream_down",
             format!("搜索上游全挂（502）：{}", truncate(body, 400)),
-            "这是 dgc 侧上游的问题，不是你的 query 有问题。**别换关键词重试**",
+            "这是 dgc 侧上游的问题，跟你的 query 无关",
         ),
         DgcError::Status { code: 503, .. } => (
             "no_provider",
@@ -612,19 +587,6 @@ impl Tool for LegionWebSearchTool {
                 ))
             }
         };
-
-        // ── 单轮上限（三层保护里唯一绕不过的一层，所以在**发请求之前**）──
-        if let Some(used) = self.runtime.take_call() {
-            return Ok(json!({
-                "error": "round_limit",
-                "message": format!(
-                    "本轮已达 {MAX_CALLS_PER_TURN} 次搜索上限（已发出去 {used} 次），这一次**没有**发请求，不花钱",
-                ),
-                "hint": "把问题收窄，下一轮再搜；或者把已经拿到的 summary 读完再决定要不要再搜",
-                "changed": [],
-            })
-            .to_string());
-        }
 
         let api = match self.account.resolve() {
             Ok(a) => a,
@@ -1088,47 +1050,6 @@ mod tests {
             let v = call(&f, r#"{"query":"   "}"#).await;
             assert_eq!(v["error"], "bad_arguments");
             assert_eq!(f.fake.calls(), 0);
-        })
-    }
-
-    // ── 单轮上限 ────────────────────────────────────────────
-
-    #[test]
-    fn 单轮上限撞上时不再发请求() {
-        let _g = gate();
-        block_on(async {
-            let f = fixture(
-                (0..MAX_CALLS_PER_TURN)
-                    .map(|_| ok_search(0))
-                    .collect::<Vec<_>>(),
-            );
-
-            for i in 0..MAX_CALLS_PER_TURN {
-                let v = call(&f, r#"{"query":"x"}"#).await;
-                assert!(v["error"].is_null(), "第 {i} 次该成功：{v}");
-            }
-            let before = f.fake.search_calls();
-            assert_eq!(before, MAX_CALLS_PER_TURN);
-
-            let v = call(&f, r#"{"query":"x"}"#).await;
-            assert_eq!(v["error"], "round_limit");
-            assert_eq!(
-                f.fake.search_calls(),
-                before,
-                "⚠️ 撞上限那一次**必须一个搜索请求都没发**（判据是对面日志，不是本地报错）"
-            );
-        })
-    }
-
-    #[test]
-    fn 新一轮开始时计数清零() {
-        let _g = gate();
-        block_on(async {
-            let f = fixture(vec![ok_search(0), ok_search(0)]);
-            call(&f, r#"{"query":"x"}"#).await;
-            f.runtime.begin_turn();
-            let v = call(&f, r#"{"query":"x"}"#).await;
-            assert!(v["error"].is_null(), "清零后应该又能搜：{v}");
         })
     }
 

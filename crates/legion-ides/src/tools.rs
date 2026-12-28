@@ -686,8 +686,8 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     // ⭐ 专业数据集（#867）—— 跟上面 websearch 同一个形状：装上，由 turn 边界的
     //    共享 hook 按开关 add/remove（默认开 ⇒ 第一个 turn 保留；显式关才摘掉）。
     //
-    // ⚠️ 两个付费工具**各自一个 `Arc<Runtime>`**，计数也是分开的 —— 用户做一次
-    //    调研，不该让「查工商」把「搜线索」的额度吃掉（`MAX_CALLS_PER_TURN` 2 vs 5）。
+    // ⚠️ 两个付费工具**各自一个 `Arc<Runtime>`**。websearch 的单轮上限
+    //    2026-12-28 已按煊拍板取消；datapro 还留着自己的那一个（`MAX_CALLS_PER_TURN` = 2）。
     if let Some(rt) = datapro {
         set.add(Arc::new(crate::datapro_tool::LegionDataproTool::new(rt)));
     }
