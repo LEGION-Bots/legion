@@ -112,7 +112,7 @@ pub struct ToolDeps {
     ///
     /// ⚠️ 「不装」而不是「装一个调不通的空壳」—— 后者会让 agent 反复试错
     /// （同 `legion_mcp` 那条判据）。
-    /// ⭐ **联网搜索的开关状态 + 本轮计数**（#855）—— `None` = 这个环境没有开关（测试 / 探针）。
+    /// ⭐ **联网搜索的开关状态**（#855）—— `None` = 这个环境没有开关（测试 / 探针）。
     ///
     /// ## 为什么 `None` 就不装
     ///
@@ -123,7 +123,8 @@ pub struct ToolDeps {
     /// ## 跟 hook 的关系
     ///
     /// 这里传的 `Arc` 必须跟 [`crate::capability_sync::CapabilitySyncHook`]
-    /// 持的是**同一个**（装配处 clone 一下）—— 否则 hook 清零的是另一个计数器。
+    /// 持的是**同一个**（装配处 clone 一下）—— 否则 hook 看到的开关跟工具不是同一份状态
+    /// （单轮计数 2026-12-28 已取消，这里不再有计数器）。
     pub websearch: Option<Arc<crate::websearch_tool::WebSearchRuntime>>,
     /// ⭐ **专业数据集**（#867）—— `None` = 不装 `legion-datapro`。
     ///

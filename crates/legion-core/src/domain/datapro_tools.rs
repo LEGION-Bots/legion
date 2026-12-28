@@ -46,7 +46,7 @@ pub const NAME: &str = "legion-datapro";
 
 /// 单轮最多查几次（硬闸）。
 ///
-/// # ⚠️ 为什么是 2，而 `legion-websearch` 是 5
+/// # ⚠️ 为什么是 2（`legion-websearch` 原来是 5，2026-12-28 已按煊拍板取消）
 ///
 /// | | websearch | datapro |
 /// |---|---|---|
@@ -56,8 +56,8 @@ pub const NAME: &str = "legion-datapro";
 /// 5 次 datapro = 0.12 元 + 可能 3.7 MB 落盘。2 次足够一次调研的取证段
 /// （查工商 + 查风险，或者查一家 + 补一条）。
 ///
-/// ⚠️ **和 websearch 分开计数，不是一个共享池**：用户开两个能力做一次调研，
-/// 不该互相抢额度。两个执行体各有自己的 `AtomicUsize`。
+/// ⚠️ **这是 datapro 自己的池**（它自己的 `AtomicUsize`）。websearch 已经没有
+/// 单轮上限了（2026-12-28 煊拍板取消）—— 这个 2 没动，要不要一并松由煊定。
 ///
 /// 三层保护里只有这一层是安全边界（同 `websearch_tools.rs` 的判据）：
 /// toggle 是意图（可能被 bug 绕过）、计费回显是知情（只是告知），

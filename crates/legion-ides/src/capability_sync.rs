@@ -5,7 +5,8 @@
 //!
 //! ```text
 //! Stage::TurnStart
-//!   ① 本轮计数清零（`legion-websearch` 5 次 / `legion-datapro` 2 次，各清各的）
+//!   ① 本轮计数清零（只剩 `legion-datapro` 2 次 —— `legion-websearch` 那个 5 次
+//!      2026-12-28 已按煊拍板取消）
 //!   ② 一次读出**全部**能力的开关
 //!   ③ 算出目标集合，与当前工具表**一次性** diff
 //! ```
