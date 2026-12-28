@@ -2458,7 +2458,7 @@ export const en: Messages = {
   desktopActivity: {
     settingsSection: "Desktop-control watchdog",
     settingsSectionHint:
-      "While an agent drives this computer, how long the top indicator stays after its last action; and after you take over with the mouse, how long until control is handed back.",
+      "While an agent drives this computer, how long the top indicator stays after its last action; and after you click the mouse to take over, how long until control is handed back.",
     settingsLabel: "Hide after idle for",
     settingsHint: "Takes effect immediately. 5s is handy for testing; 30s is the default.",
     seconds: "{n}s",

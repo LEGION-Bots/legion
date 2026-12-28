@@ -2,13 +2,19 @@
 //!
 //! # 这是什么
 //!
-//! agent 用 `legion_desktop` 操控本机时，界面上要能看见「谁在操控」，用户动鼠标要能抢回来。
+//! agent 用 `legion_desktop` 操控本机时，界面上要能看见「谁在操控」，用户要能抢回来。
 //! 机制是**两个 deadline 互相顶**（煊 2026-12-21 拍的模型），没有状态位、不读锁：
 //!
 //! ```text
 //! agentDeadline = 最近一次 desktop 工具调用 + T
-//! userDeadline  = 最近一次用户鼠标活动   + T
+//! userDeadline  = 最近一次用户接管动作   + T
+//! ```
 //!
+//! **接管动作是「鼠标按键按下」**（煊 2026-12-28 拍板）：蓝亮着时鼠标移动**不算** ——
+//! 手搁在鼠标上抖一下不该把操控抢走。已经是绿时，移动继续续 `userDeadline`
+//! （「用户持续操作 → 绿保持」）。
+//!
+//! ```text
 //! 绿 = now < userDeadline
 //! 蓝 = now < agentDeadline      （且不是绿）
 //! 都不在 → 指示条消失
@@ -21,7 +27,8 @@
 //! | 事 | 在哪 |
 //! |---|---|
 //! | `note_agent_call` | `legion_ides::desktop_tool` 的 `call` 入口（每次 `legion_desktop` 调用） |
-//! | `note_user_activity` | 壳的全局鼠标钩子（Windows `WH_MOUSE_LL`），**只在岛亮着时**调 |
+//! | `note_user_takeover_if_lit` | 壳的全局鼠标钩子（Windows `WH_MOUSE_LL`）：**鼠标按键按下**（非注入），岛亮着才算 |
+//! | `note_user_move_if_green` | 同一个钩子：**鼠标移动**，只在**已经绿**时续命（蓝亮着时移动不算）|
 //! | `set_ttl_secs` | 壳启动时 + 设置项改档位时（`set_desktop_activity_ttl_secs`）|
 //! | `is_user_controlling` | `legion_desktop` 的**拒门**：绿期间直接拒，不碰桌面 |
 //! | `snapshot` | 壳的 `desktop_activity_status` 命令（前端轮询画指示条） |
@@ -102,21 +109,22 @@ pub fn is_user_controlling() -> bool {
     now < USER_LAST_MS.load(Ordering::Relaxed) + TTL_MS.load(Ordering::Relaxed)
 }
 
-/// 用户动了一下鼠标（续 `userDeadline`）。
+/// 无条件把 `userDeadline` 顶到此刻。
 ///
-/// ⚠️ 调用方（壳的鼠标钩子）**只在岛亮着的时候调它** —— 平时鼠标一抖也算事的话，
-///    会给空闲 agent 发一条「用户正在操控电脑」⇒ 起一个 turn 烧 token。
+/// ⚠️ 壳的钩子那侧**不走这个**（它走下面两个带判据的入口）—— 这里是直写口，
+///    给测试 / 需要「现在就当成用户在接管」的调用方用。
 pub fn note_user_activity() {
     USER_LAST_MS.store(now_ms(), Ordering::Relaxed);
 }
 
-/// 鼠标钩子那一侧用的：**岛亮着（蓝或绿）才续 `userDeadline`**，没亮就什么都不做。
+/// 鼠标钩子：**用户按下了鼠标键**（左 / 右 / 中 / 侧键）—— 「接管」的**唯一触发**。
 ///
-/// 返回 `true` = 这次算数（续了）。
+/// 只在**岛亮着**（蓝或绿）时算数 —— 岛没亮说明没有 agent 在操控（或早就过期了），
+/// 这一下点击跟电脑操控无关，不能平白起一个「用户正在操控电脑」的 turn 烧 token。
+/// 已经绿时按一下同样续命。
 ///
-/// 这是煊定的三条规矩之二：「只有蓝在显示时，用户动鼠标才算事」。
-/// 绿的时候也要继续续 —— 「用户持续移动 → 绿保持」。
-pub fn note_user_activity_if_lit() -> bool {
+/// 返回 `true` = 这次算数（写了 `userDeadline`）。
+pub fn note_user_takeover_if_lit() -> bool {
     let now = now_ms();
     let ttl = TTL_MS.load(Ordering::Relaxed);
     let lit = now < AGENT_LAST_MS.load(Ordering::Relaxed) + ttl
@@ -125,6 +133,23 @@ pub fn note_user_activity_if_lit() -> bool {
         USER_LAST_MS.store(now, Ordering::Relaxed);
     }
     lit
+}
+
+/// 鼠标钩子：**鼠标移动** —— 只在**已经绿**时续命（「用户持续操作 → 绿保持」）。
+///
+/// ⚠️ 蓝亮着（只有 agent 在操控）时移动**不算**（煊 2026-12-28 拍板）：
+///    触发接管的是**按鼠标键**这个主动动作；移动只负责把已经绿的条续住 ——
+///    不然用户正拖着东西、T 秒一到忽然变蓝，agent 又伸手抢鼠标。
+///
+/// 返回 `true` = 这次算数（续了）。
+pub fn note_user_move_if_green() -> bool {
+    let now = now_ms();
+    if now < USER_LAST_MS.load(Ordering::Relaxed) + TTL_MS.load(Ordering::Relaxed) {
+        USER_LAST_MS.store(now, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
 }
 
 /// 用户点了「继续」（recovery）：立刻把接管放掉 ⇒ 下个 tick 就回蓝。
@@ -196,8 +221,15 @@ mod tests {
         assert!(s.agent_id.is_none());
         assert!(!is_user_controlling());
 
-        // 岛没亮时，鼠标动了不算事（滑钩子的 `if_lit` 判据）
-        assert!(!note_user_activity_if_lit(), "岛没亮不该续 userDeadline");
+        // 岛没亮时：按鼠标键不算事、鼠标移动也不算事
+        assert!(
+            !note_user_takeover_if_lit(),
+            "岛没亮 ⇒ 按键不该续 userDeadline"
+        );
+        assert!(
+            !note_user_move_if_green(),
+            "岛没亮 ⇒ 移动不该续 userDeadline"
+        );
         assert_eq!(snapshot().user_remaining_ms, 0);
 
         // agent 调一次 ⇒ agentDeadline 起飞，而且此刻不是绿 ⇒ note 返回 false（不拒）
@@ -206,18 +238,39 @@ mod tests {
         assert!(s.agent_remaining_ms > 0 && s.agent_remaining_ms <= DEFAULT_TTL_SECS * 1000);
         assert_eq!(s.agent_id.as_deref(), Some("yan"));
 
-        // 蓝亮着 ⇒ 鼠标动了算事
-        assert!(note_user_activity_if_lit(), "蓝亮着 ⇒ 该续 userDeadline");
+        // 蓝亮着 ⇒ **移动不算**（手搁鼠标上抖一下不该把操控抢走）
+        assert!(!note_user_move_if_green(), "蓝亮着 ⇒ 移动不算接管");
+        assert!(!is_user_controlling());
+        assert_eq!(snapshot().user_remaining_ms, 0);
+
+        // 蓝亮着 ⇒ **按鼠标键才算** ⇒ 进绿
+        assert!(note_user_takeover_if_lit(), "蓝亮着 ⇒ 按键该算接管");
         assert!(is_user_controlling());
         assert!(snapshot().user_remaining_ms > 0);
 
-        // 用户动一下 ⇒ 接管中；此后再调 agent ⇒ note 返回 true（拒）
-        note_user_activity();
+        // 已经绿 ⇒ 移动续命（绿保持）
+        assert!(note_user_move_if_green(), "绿着 ⇒ 移动该续命");
         assert!(is_user_controlling());
-        assert!(snapshot().user_remaining_ms > 0);
+
+        // 此后 agent 再调 ⇒ note 返回 true（拒）
         assert!(note_agent_call("yan"), "用户接管中，desktop 调用该被拒");
 
-        // 点「继续」⇒ 立刻回蓝
+        // 绿过期（把 userDeadline 拨回过去）⇒ 移动不再算事，蓝还在
+        USER_LAST_MS.store(
+            now_ms().saturating_sub(TTL_MS.load(Ordering::Relaxed) + 1000),
+            Ordering::Relaxed,
+        );
+        assert!(!is_user_controlling());
+        assert!(!note_user_move_if_green(), "绿过期后移动不算");
+        assert_eq!(snapshot().user_remaining_ms, 0);
+        assert!(
+            snapshot().agent_remaining_ms > 0,
+            "agentDeadline 还在 ⇒ 回蓝"
+        );
+
+        // 再按一下键 ⇒ 又进绿；点「继续」⇒ 立刻回蓝
+        assert!(note_user_takeover_if_lit());
+        assert!(is_user_controlling());
         clear_user_activity();
         assert!(!is_user_controlling());
         assert_eq!(snapshot().user_remaining_ms, 0);

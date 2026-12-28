@@ -5,7 +5,7 @@
  *
  * ```text
  * agentDeadline = 最近一次 desktop 工具调用 + T
- * userDeadline  = 最近一次用户鼠标活动   + T
+ * userDeadline  = 最近一次用户接管动作   + T
  *
  * 绿 = now < userDeadline
  * 蓝 = now < agentDeadline（且不是绿）

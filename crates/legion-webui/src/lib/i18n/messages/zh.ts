@@ -3401,7 +3401,7 @@ export const zh = {
     /** 设置行 —— 卡片标题 */
     settingsSection: "电脑操控活跃检测",
     settingsSectionHint:
-      "agent 操控本机时，顶部那条指示多久没动静就收起；你动鼠标接管后，多久自动把操控还回去。",
+      "agent 操控本机时，顶部那条指示多久没动静就收起；你点鼠标接管后，多久自动把操控还回去。",
     settingsLabel: "多久没动静就收起",
     settingsHint: "改完立即生效。5 秒适合验收；30 秒是默认。",
     /** 档位文案（秒） */

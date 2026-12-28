@@ -73,11 +73,11 @@ impl Tool for LegionDesktopTool {
         //
         // ⚠️ 无论拒不拒都先续上 agentDeadline（煊定的表：绿时被拒的尝试照样续）——
         //    被拒说明 agent 还在跑；它一停才该收条。
-        // ⚠️ 这只是时间戳比较，不是状态机：T 秒没有鼠标活动就自己放过。
+        // ⚠️ 这只是时间戳比较，不是状态机：T 秒没有用户操作就自己放过。
         if legion_core::desktop_activity::note_agent_call(&self.agent) {
             return Err(anyhow::anyhow!(
                 "用户正在操作电脑 —— 接管中，这次没有执行。\
-                 （用户停止鼠标活动、或点顶部的「继续」后，过一会儿再试。）"
+                 （用户停手一会儿、或点顶部的「继续」后，再试。）"
             ));
         }
 
@@ -319,7 +319,7 @@ mod tests {
         let _g = GATE_LOCK.lock().await;
         use legion_core::desktop_activity as da;
         da::reset_for_test();
-        da::note_user_activity(); // 用户在动鼠标 ⇒ 绿
+        da::note_user_activity(); // 用户在接管（等价于按了一下鼠标键）⇒ 绿
 
         let t = LegionDesktopTool::new(Some("yan"));
         let err = t
