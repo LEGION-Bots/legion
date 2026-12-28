@@ -6,7 +6,7 @@
 //! | 事 | 在哪 |
 //! |---|---|
 //! | 启动时把阈值读进内存 | [`init`]（`setup` 里叫一次） |
-//! | 全局鼠标钩子（用户动鼠标 ⇒ 续 `userDeadline`） | [`install_mouse_hook`]（Windows `WH_MOUSE_LL`）|
+//! | 全局鼠标钩子（按鼠标键 ⇒ 触发接管；绿时移动 ⇒ 续命） | [`install_mouse_hook`]（Windows `WH_MOUSE_LL`）|
 //! | 前端轮询的读数 | [`desktop_activity_status`] |
 //! | 用户点「继续」/「×」 | [`desktop_activity_resume`] / [`desktop_activity_cancel`] |
 //!
@@ -16,20 +16,25 @@
 //! （调已有的 `agentSubmitMessage` / `agentAbort` 命令）。壳这边不重复一份状态机 ——
 //! 「谁在看着界面」只有一个（前端），两边都记「上一次是蓝还是绿」就会有两个答案。
 //!
-//! # ⚠️ 鼠标钩子只在「岛亮着」时算事
+//! # ⚠️ 接管触发是「鼠标键按下」，不是「鼠标移动」（煊 2026-12-28 拍板）
 //!
-//! 判据在 [`legion_core::desktop_activity::note_user_activity_if_lit`]：岛没亮（两个 deadline
-//! 都过期）时鼠标动不算数 —— 否则平时一抖鼠标就给空闲 agent 发一条「用户正在操控电脑」，
-//! 起一个 turn 烧 token。
+//! 以前：`WM_MOUSEMOVE` + 岛亮着 ⇒ 续 `userDeadline` —— 手搁在鼠标上抖一下就把操控抢走（太容易误触）。
+//! 现在：
+//!
+//! - **按鼠标键**（左 / 右 / 中 / 侧键，`WM_*BUTTONDOWN`）⇒ [`desktop_activity::note_user_takeover_if_lit`]
+//!   （岛亮着才算：岛没亮时点一下不能平白起一个 turn）
+//! - **鼠标移动**（`WM_MOUSEMOVE`）⇒ [`desktop_activity::note_user_move_if_green`]
+//!   （**只在已经绿**时续命；蓝亮着时移动不算）
+//! - 滚轮（`WM_*WHEEL`）⇒ 不算（最容易手滑）
 //!
 //! # ⚠️ 必须滤 `LLMHF_INJECTED`
 //!
-//! agent 自己的 enigo 移动（`SetCursorPos` / `SendInput`）也会进同一个钩子。
+//! agent 自己的 enigo 点击 / 移动（`SendInput`）也会进同一个钩子。
 //! 不滤 ⇒ 「agent 每动一下 ⇒ 给自己发一条『用户正在操控电脑』」⇒ 立刻自锁。
 //!
 //! ⚠️ `SetCursorPos` 产生的移动带不带 `LLMHF_INJECTED` **还没真机验**（issue #1688
-//! 「两个已知坑」第一条）。如果不带 ⇒ 这个钩子会把 agent 自己的移动当成用户接管。
-//! 真机验收那一条（「agent 自己的 enigo 移动不会触发绿」）就是测这个。
+//! 「两个已知坑」第一条）。#1688 真机只验过 agent 的**移动**不切绿（当时触发也是移动）；
+//! 现在触发是**点击** ⇒ 「agent 自己的点击不切绿」要补一条真机验证。
 
 use legion_core::desktop_activity as da;
 
@@ -78,6 +83,34 @@ pub fn desktop_activity_cancel() {
     da::clear_all();
 }
 
+/// 一条鼠标消息该算什么（纯函数 —— 钩子里只读 `wparam` / `LLMHF_INJECTED`，判据留在可单测的地方）。
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MouseAction {
+    /// 鼠标按键按下（左/右/中/侧）—— 「接管」的**唯一触发**。
+    TakeOver,
+    /// 鼠标移动 —— 只在**已经绿**时续命。
+    RenewWhileGreen,
+    /// 别的（滚轮、注入事件）—— 不算用户。
+    Ignore,
+}
+
+/// `injected` = `LLMHF_INJECTED` 置位（agent 的 enigo / 自动化）⇒ 永远不算用户。
+#[cfg(windows)]
+fn classify_mouse_event(msg: u32, injected: bool) -> MouseAction {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
+    };
+    if injected {
+        return MouseAction::Ignore;
+    }
+    match msg {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => MouseAction::TakeOver,
+        WM_MOUSEMOVE => MouseAction::RenewWhileGreen,
+        _ => MouseAction::Ignore,
+    }
+}
+
 /// 挂全局鼠标钩子（Windows `WH_MOUSE_LL`）。
 ///
 /// 低层钩子是「在装它的那个线程的上下文里」被调的 ⇒ 得**起一个线程 + 跑消息循环**
@@ -87,16 +120,21 @@ fn install_mouse_hook() {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_MOUSEMOVE,
+        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_MOUSE_LL,
     };
 
     /// 钩子回调 —— **必须快**（它在系统把鼠标输入交给任何窗口之前跑）。
     unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code >= 0 && wparam.0 as u32 == WM_MOUSEMOVE {
+        if code >= 0 {
             let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-            // ⚠️ 合成/注入的事件（agent 的 enigo、各种自动化）带 LLMHF_INJECTED ⇒ 不算用户。
-            if info.flags & LLMHF_INJECTED == 0 {
-                let _ = da::note_user_activity_if_lit();
+            match classify_mouse_event(wparam.0 as u32, info.flags & LLMHF_INJECTED != 0) {
+                MouseAction::TakeOver => {
+                    let _ = da::note_user_takeover_if_lit();
+                }
+                MouseAction::RenewWhileGreen => {
+                    let _ = da::note_user_move_if_green();
+                }
+                MouseAction::Ignore => {}
             }
         }
         CallNextHookEx(None, code, wparam, lparam)
@@ -128,11 +166,57 @@ fn install_mouse_hook() {
 
 /// 非 Windows：这一版还没实现（macOS 要走 `CGEventTap`）。
 ///
-/// 指示条、拒门、`T` 过期这些都照常 —— 只少了「用户动鼠标 ⇒ 切绿」这一条。
+/// 指示条、拒门、`T` 过期这些都照常 —— 只少了「用户点鼠标 ⇒ 切绿」这一条。
 #[cfg(not(windows))]
 fn install_mouse_hook() {
     eprintln!(
         "[desktop-activity] 全局鼠标钩子只在 Windows 上实现（这一版）；\
-         「用户动鼠标 ⇒ 接管」这一条不可用"
+         「用户点鼠标 ⇒ 接管」这一条不可用"
     );
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
+    };
+
+    /// 钩子判据：**按键按下 ⇒ 接管**；移动 ⇒ 只续绿；注入 / 滚轮 / 其它 ⇒ 不算。
+    #[test]
+    fn 鼠标事件分类() {
+        for msg in [
+            WM_LBUTTONDOWN,
+            WM_RBUTTONDOWN,
+            WM_MBUTTONDOWN,
+            WM_XBUTTONDOWN,
+        ] {
+            assert_eq!(
+                classify_mouse_event(msg, false),
+                MouseAction::TakeOver,
+                "{msg:#x} 该触发接管"
+            );
+            assert_eq!(
+                classify_mouse_event(msg, true),
+                MouseAction::Ignore,
+                "注入的 {msg:#x} 不算用户"
+            );
+        }
+        assert_eq!(
+            classify_mouse_event(WM_MOUSEMOVE, false),
+            MouseAction::RenewWhileGreen,
+            "移动只续绿，不触发"
+        );
+        assert_eq!(
+            classify_mouse_event(WM_MOUSEMOVE, true),
+            MouseAction::Ignore,
+            "注入的移动不算用户"
+        );
+        assert_eq!(
+            classify_mouse_event(WM_MOUSEWHEEL, false),
+            MouseAction::Ignore,
+            "滚轮不算"
+        );
+        assert_eq!(classify_mouse_event(0, false), MouseAction::Ignore);
+    }
 }
