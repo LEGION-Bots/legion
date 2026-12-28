@@ -346,7 +346,7 @@ describe("换皮后的形状（这几条都是实测踩出来的）", () => {
     ).toEqual([]);
   });
 
-  it("十个常量都在、且真被模板用到", () => {
+  it("这些常量都在、且真被模板用到", () => {
     const names = [
       "closeBtn",
       "titleBtn",
@@ -358,8 +358,6 @@ describe("换皮后的形状（这几条都是实测踩出来的）", () => {
       "tagAddChip",
       "clearBtn",
       "fieldInput",
-      "optBtn",
-      "optOn",
       "reviewPendingChip",
       "reviewApprovedChip",
       "fieldBtn",

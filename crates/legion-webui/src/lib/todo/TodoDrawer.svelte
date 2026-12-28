@@ -46,6 +46,7 @@
   import { getManagers } from "$lib/managers/managers.svelte";
   import {
     assigneeCandidates,
+    assigneeMenuValue,
     buildTree,
     dateInputToIso,
     listIdFromMenuValue,
@@ -226,24 +227,9 @@
     "text-[length:var(--fs-meta)] md:text-[length:var(--fs-meta)] text-[color:var(--text-1)] " +
     "focus-visible:ring-0 focus-visible:border-primary";
 
-  /**
-   * 归属的内联候选按钮（未分配 / @我 / @每个 agent）—— 三个以上实例共用一条。
-   *
-   * ⚠️ 原 `.e-opt` 的 `padding: 3px 9px` 是**手工定的小胶囊**，不是 shadcn 的 `xs` 档（h-6/px-2），
-   *    所以要 `h-auto` + 自定义 padding 压回去，否则这一排会比原来高 12px。
-   *
-   * ⚠️ 选中态（`.e-opt.on`）**只换边框色和字色，不加背景**：
-   *    背景留给 hover 和整行的 editing 态（三者叠在一起会看不出哪一层在生效）。
-   */
-  const optBtn =
-    "h-auto shrink-0 rounded-[5px] border-border bg-[var(--pane-2)] dark:bg-[var(--pane-2)] " +
-    "px-[9px] py-[3px] text-[length:var(--fs-label)] font-normal text-[color:var(--text-2)] " +
-    "hover:bg-accent hover:text-[color:var(--text-2)]";
-
-  /** 已选中的那个候选 */
-  const optOn =
-    "border-[color:var(--brand-line)] text-[color:var(--primary)] font-[var(--fw-medium)]";
-
+  /* ⚠️ 归属原来的内联候选胶囊（`optBtn` / `optOn`）已删（2026-12-28 煊派单：
+     「待办的归属指派 这个形态很难找人，希望能够改成跟待办主页右键指派菜单一样的形态」）
+     —— 归属现在跟「列表」同一副 shadcn `Select` 下拉（复用 `fieldSelect`）。 */
   /**
    * 「待审批」/「已通过」两个状态徽标。
    *
@@ -428,7 +414,7 @@
    * | 打开另一条 | **清空** |
    */
   /** 编辑态（同一时刻只能编辑一项 —— 含标题） */
-  type EditField = "title" | "assignee" | "tags" | null;
+  type EditField = "title" | "tags" | null;
   let editing = $state<EditField>(null);
   /**
    * 截止日期 popover 开着没。
@@ -792,12 +778,19 @@
     await todoStore.patchItem(cur.id, { dueAt: "" });
   }
 
-  async function setAssignee(v: string | null) {
+  /**
+   * 归属下拉选了什么 ⇒ 立即写库（跟「列表」那一行同形）。
+   *
+   * ⚠️ 菜单值**原样**当 patch 值用：`""` 在两边都表示「未指派」
+   *    （后端契约见 `TodoItemPatch.assignee`），中间不需要转。
+   * ⚠️ 已经是这个人 ⇒ 直接返回，不算错误（下拉里那一项本来就带着勾）——
+   *    同右键 `assignItem`，不然会白写一次。
+   */
+  async function setAssignee(v: string) {
     const cur = item;
     if (!cur) return;
-    editing = null;
-    // 空串 = 未指派（同上）
-    await todoStore.patchItem(cur.id, { assignee: v ?? "" });
+    if ((cur.assignee ?? "") === v) return;
+    await todoStore.patchItem(cur.id, { assignee: v });
   }
 
   /**
@@ -1055,56 +1048,50 @@
           {/if}
         </div>
 
-        <div class="d-field" class:editing={editing === "assignee"}>
+        <!--
+          ⭐ 归属 = shadcn Select（2026-12-28 煊派单：「待办的归属指派 这个形态很难找人，
+             希望能够改成跟待办主页右键指派菜单一样的形态」）。
+
+          ⚠️ 原来是一堆内联 Button 胶囊 `flex-wrap` 铺成 4 行 —— 17 个 agent 要扫四行才能
+             找到人。现在跟「列表」那一行同一副 `Select` 下拉：竖排、当前项带勾，
+             跟右键「派给 ▸」子菜单同形。
+          ⚠️ 候选 / 值转换跟右键**同一份**：`assigneeCandidates` + `assigneeMenuValue`。
+             `value=""` = 未指派（null 进 DOM 会变成字符串 "null"）；
+             `patchItem({ assignee: "" })` 正好 = 清空，不用再翻一趟。
+        -->
+        <div class="d-field">
           <span class="k">{t().todo.drawer.assignee}</span>
-          {#if editing === "assignee"}
-            <!-- ⚠️ 内联下拉，不是浮层（浮层会盖住抽屉，叠三层） -->
-            <div class="e-menu">
-              <Button
-                variant="outline"
-                size="xs"
-                class={cn(optBtn, item.assignee === null && optOn)}
-                onclick={() => void setAssignee(null)}
-              >
-                {t().todo.drawer.assigneeNone}
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                class={cn(optBtn, item.assignee === "user" && optOn)}
-                onclick={() => void setAssignee("user")}
-              >
-                <span class="mk assignee me"><span class="sig">@</span>{myName}</span>
-              </Button>
-              {#each candidates as name (name)}
-                <Button
-                  variant="outline"
-                  size="xs"
-                  class={cn(optBtn, item.assignee === `agent:${name}` && optOn)}
-                  onclick={() => void setAssignee(`agent:${name}`)}
-                >
-                  <span class="mk assignee"><span class="sig">@</span>{labelOf(name)}</span>
-                </Button>
-              {/each}
-              {#if agentLoadFailed}
-                <!-- ⚠️ 候选列表没拉到 ⇒ 必须**看得见**（否则「只有两项」跟「真没别人」长得一样） -->
-                <div class="e-note">{t().todo.drawer.assigneeLoadFailed}</div>
-              {/if}
-            </div>
-          {:else}
-            <Button variant="ghost" size="sm" class={fieldBtn} onclick={() => (editing = "assignee")}>
-              {#if marks(item).assignee !== null}
-                <span class="v">
-                  <span class="mk assignee" class:me={marks(item).assigneeIsMe}>
-                    <span class="sig">@</span>{marks(item).assignee}
+          <Select.Root
+            type="single"
+            value={assigneeMenuValue(item.assignee)}
+            onValueChange={(v) => void setAssignee(v)}
+          >
+            <Select.Trigger class={fieldSelect} aria-label={t().todo.drawer.assignee}>
+              <Select.Value>
+                {#if marks(item).assignee !== null}
+                  <span class="v">
+                    <span class="mk assignee" class:me={marks(item).assigneeIsMe}>
+                      <span class="sig">@</span>{marks(item).assignee}
+                    </span>
                   </span>
-                </span>
-              {:else}
-                <span class="v empty">{t().todo.drawer.assigneeEmpty}</span>
-              {/if}
-            </Button>
-          {/if}
+                {:else}
+                  <span class="v empty">{t().todo.drawer.assigneeEmpty}</span>
+                {/if}
+              </Select.Value>
+            </Select.Trigger>
+            <Select.Content>
+              <Select.Item value="">{t().todo.drawer.assigneeNone}</Select.Item>
+              <Select.Item value="user">{`@${myName}`}</Select.Item>
+              {#each candidates as name (name)}
+                <Select.Item value={`agent:${name}`}>{`@${labelOf(name)}`}</Select.Item>
+              {/each}
+            </Select.Content>
+          </Select.Root>
         </div>
+        {#if agentLoadFailed}
+          <!-- ⚠️ 候选列表没拉到 ⇒ 必须**看得见**（否则「只有两项」跟「真没别人」长得一样） -->
+          <div class="e-note">{t().todo.drawer.assigneeLoadFailed}</div>
+        {/if}
 
         <div class="d-field" class:editing={editing === "tags"}>
           <span class="k">{t().todo.drawer.tags}</span>
@@ -1699,20 +1686,12 @@
   /* ⚠️ `.e-clear`（20×20 手捧 button + 字符 `✕`）已换成 shadcn
      `Button variant="ghost" size="icon-xs"` + lucide `X`，常量 `clearBtn`（#1382 阶段③）。 */
 
-  /* 归属的内联下拉 —— ⚠️ 不定位浮层，就在这一行下面展开 */
-  .e-menu {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
+  /* ⚠️ `.e-menu`（归属的内联胶囊网格）已删（2026-12-28）—— 归属改成 shadcn `Select`
+     下拉（跟「列表」那一行同一副），不再在这一行原地铺开。
+     `.e-opt` / `optBtn` / `optOn` 跟着一起删：没有调用方的样式/常量只会
+     在下一次统一时被当成「还在用」。 */
 
-  /* ⚠️ `.e-opt` / `.e-opt:hover` / `.e-opt.on` 已换成 `Button variant="outline" size="xs"`
-     + `optBtn` / `optOn`（#1382 阶段③）。选中态“只换边框色和字色、不加背景”的理由
-     搬进了 `optBtn` 的常量注释。 */
-
-  /* 候选列表没拉到的提示（#1366）—— 占满一行，跟在选项后面 */
+  /* 候选列表没拉到 / 「列表」写失败的提示 —— 占满一行，跟在字段后面 */
   .e-note {
     flex-basis: 100%;
     padding-top: var(--sp-hair);
