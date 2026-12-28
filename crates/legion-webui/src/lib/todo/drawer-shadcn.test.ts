@@ -136,19 +136,23 @@ describe("接线不许丢（换皮时最容易顺手删掉）", () => {
     ).not.toMatch(/if \(trimmed === ""\) return;/);
   });
 
-  it("空输入框时的「打回要写一句理由」：条件渲染 + 用 token 上色", () => {
-    // 为什么要有这行：通过变可点之后，打回那颗发灰就**没了解释**（边上多了一颗能点的）。
-    // 灰按钮不解释自己（disabled 元素不派发鼠标事件，`title` 悬停不出来），
-    // 所以得另给一行**看得见**的字。
-    expect(
-      template,
-      "提示行必须挂在「done 且输入框为空」上 —— 一写理由它就跟着变，不能说谎",
-    ).toMatch(/\{#if item\.status === "done" && noteDraft\.trim\(\) === ""\}/);
-    expect(template, "提示文案要走 i18n").toMatch(/hintRejectNeedsNote/);
+  it("输入框底下不再挂提示行（煊 2026-12-28：「待办抽屉输入框最下面的这句说明去掉」）", () => {
+    // 原先那一行是 `hintSubmit` / `hintClose` / `hintRejectNeedsNote` 三段（截图里被框住的那整行）。
+    // 整行撤掉是**决定**，不是遗漏 —— 所以这里锁反向：别把哪一段顺手加回来，
+    // 也别把只为它存在的 `.hint-reject` 规则 / 三条 i18n 文案留成死代码。
+    for (const k of ["hintSubmit", "hintClose", "hintRejectNeedsNote"]) {
+      expect(template, `提示行已撤，模板里不许再出现 ${k}`).not.toMatch(new RegExp(k));
+      expect(read("../i18n/messages/zh.ts"), `zh.ts 里那条死文案要跟着删：${k}`).not.toMatch(
+        new RegExp(k),
+      );
+      expect(read("../i18n/messages/en.ts"), `en.ts 里那条死文案要跟着删：${k}`).not.toMatch(
+        new RegExp(k),
+      );
+    }
     expect(
       styleBlock,
-      "`.hint-reject` 要用 `--attention`（跟旁边两段灰字分开），不许字面色值",
-    ).toMatch(/\.hint-reject\s*\{[\s\S]*?color:\s*var\(--attention\)/);
+      "`.hint-reject` 规则跟着撤 —— 文案没了，它还留着就是没人知道它在给谁上色的死代码",
+    ).not.toMatch(/\.hint-reject\s*\{/);
   });
 
   it("清空日期只有一个入口（`clearDue`），且不再靠 `onmousedown` 防抢焦点", () => {

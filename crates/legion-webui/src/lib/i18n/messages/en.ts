@@ -1640,8 +1640,6 @@ export const en: Messages = {
       /** two review buttons on done items (#1362) */
       approve: "Approve",
       reject: "Send back",
-      /** shown at the end of the hint row while the box is empty — explains the greyed "Send back" */
-      hintRejectNeedsNote: "Sending it back needs a reason",
       due: "Due",
       dueEmpty: "Set a date",
       /** aria-label for the calendar (screen readers read "<this> December 2026") */
@@ -1663,8 +1661,6 @@ export const en: Messages = {
       notesEmptyHint: "Write one below, or let the agent tell you what it did",
       notePlaceholder: "Write something… (markdown supported)",
       send: "Send",
-      hintSubmit: "⌘⏎ to send",
-      hintClose: "Esc to close",
       /**
        * Cancel this item (soft-delete to `cancelled`, reversible).
        *
