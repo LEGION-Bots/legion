@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | 超时 | 15 秒（默认） | **65 秒** —— 上游实测 6.9~18.3 秒，`post_json_with_timeout` |
 //! | 结果 | 裁成 8 个字段，全进 context | **原样落盘 + 给索引**，agent 自己 grep |
-//! | 单轮上限 | 无（2026-12-28 已按煊拍板取消） | **2**（成本 4.8 倍、体积最高 107 倍） |
+//! | 单轮上限 | 无（2026-12-28 已按煊拍板取消） | 无（同日同一次拍板一起删的） |
 //!
 //! ## ⚠️ 超时为什么是 65 秒，而不是「给宽一点」
 //!
@@ -53,7 +53,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -61,8 +60,6 @@ use anyhow::Result;
 use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::{json, Value};
-
-use legion_core::domain::datapro_tools::MAX_CALLS_PER_TURN;
 
 use crate::dgc_account::{DgcAccount, DgcError, DgcResponse};
 use crate::tools::platform_spec;
@@ -117,14 +114,14 @@ const INDEX_MAX_CHARS: usize = 3000;
 
 /// **跨轮状态** —— hook 与执行体共用一个 `Arc`。
 ///
-/// 形状与 `WebSearchRuntime` 同构，但**是另一个实例**：单轮计数现在只有它自己
-/// 在用了（`legion-websearch` 的单轮上限 2026-12-28 已按煊拍板取消）。
+/// 形状与 `WebSearchRuntime` 同构，但**是另一个实例**（各自的开关、各自的数据根）：
+/// 单轮计数 2026-12-28 已按煊拍板取消（websearch / datapro / 媒体三件套一起），
+/// 所以它只剩身份 + 数据根两块。
 ///
 /// | 字段 | 谁读 | 谁写 |
 /// |---|---|---|
 /// | `data_root` | 执行体（落盘）／hook（读开关） | 构造时定 |
 /// | `agent_id` | **`enabled()` 拿它去查自己那一格** | 构造时定（永不变） |
-/// | `round_calls` | 执行体（判上限） | hook 在 `TurnStart` 清零 |
 ///
 /// ⚠️ `agent_id` 是**构造时绑死**的，而开关的值**每轮现读** —— 两件事别混
 /// （`WebSearchRuntime` 的文件头把这条推导写透了，同一套判据）。
@@ -138,8 +135,6 @@ pub struct DataproRuntime {
     /// ⚠️ `None` = 调用方不知道自己是哪个 agent ⇒ `enabled()` 恒 `false`。
     /// **没有身份就没法问「这个人开没开」**，而瞎猜的代价是花别人的钱。
     agent_id: Option<String>,
-    /// 本轮已调用次数。
-    round_calls: AtomicUsize,
 }
 
 impl DataproRuntime {
@@ -147,7 +142,6 @@ impl DataproRuntime {
         Self {
             data_root: data_root.into(),
             agent_id,
-            round_calls: AtomicUsize::new(0),
         }
     }
 
@@ -186,23 +180,6 @@ impl DataproRuntime {
                 );
                 false
             }
-        }
-    }
-
-    /// 新的一轮开始 —— 计数清零。**只有 hook 该调它**。
-    pub fn begin_turn(&self) {
-        self.round_calls.store(0, Ordering::Relaxed);
-    }
-
-    /// 本轮还有额度吗？有就消耗一次。
-    ///
-    /// 返回 `None` = 还有额度；`Some(已用次数)` = 撞上限了。
-    pub(crate) fn take_call(&self) -> Option<usize> {
-        let used = self.round_calls.fetch_add(1, Ordering::Relaxed) + 1;
-        if used > MAX_CALLS_PER_TURN {
-            Some(used - 1)
-        } else {
-            None
         }
     }
 }
@@ -701,19 +678,6 @@ impl Tool for LegionDataproTool {
             }
         };
 
-        // ── 单轮上限（唯一绕不过的一层，所以**在发请求之前**）──
-        if let Some(used) = self.runtime.take_call() {
-            return Ok(json!({
-                "error": "round_limit",
-                "message": format!(
-                    "本轮已达 {MAX_CALLS_PER_TURN} 次专业数据查询上限（已发出去 {used} 次），这一次**没有**发请求，不花钱",
-                ),
-                "hint": "把问题收窄，下一轮再查；或者先把已经落盘的 index 读完再决定要不要再查",
-                "changed": [],
-            })
-            .to_string());
-        }
-
         let api = match self.account.resolve() {
             Ok(a) => a,
             Err(e) => {
@@ -1077,49 +1041,36 @@ mod tests {
         });
     }
 
-    // ── 单轮上限 ────────────────────────────────────────────
+    // ── 没有单轮上限（2026-12-28 煊拍板取消） ──────────────
+    //
+    // 原先这里有三条：「单轮第_3_次被挡_且请求没发出去」「turn_开始会清零本轮计数」
+    // 「单轮上限是_2」—— 上限删了，清零与常量都没了。只删不留 = 下次有人加回闸
+    // 没人红，所以换成下面这条**正向**断言。
 
-    /// ⭐⭐ **第 3 次必须被挡，且 transport 层收不到这次请求。**
+    /// ⭐ 2026-12-28 煊拍板取消单轮次数上限 —— 这条是**正向**断言：连查 12 次全都放行。
     ///
-    /// 判据同 #855：看的是**发出去没有**，不是「本地报错了」。
-    /// 「本地拒绝但仍然发了请求」= 白花钱，而这个工具一次 0.024 元。
+    /// 任何人再塞一个 ≤12 的单轮闸，这条立刻红。
     #[test]
-    fn 单轮第_3_次被挡_且请求没发出去() {
+    fn 没有单轮上限_连查_12_次都放行() {
         let _g = gate();
         block_on(async {
-            let f = fixture(vec![
-                ok_body(json!([{"a": 1}]), 1),
-                ok_body(json!([{"a": 2}]), 1),
-                // 第 3 次的响应故意也给一份 —— 如果它被 consume 了，
-                // 说明请求真发出去了（下面断言 search_calls == 2 会抓住）
-                ok_body(json!([{"a": 3}]), 1),
-            ]);
+            let f = fixture((0..12).map(|i| ok_body(json!([{"a": i}]), 1)).collect());
 
-            let _ = call(&f, r#"{"query":"a"}"#).await;
-            let _ = call(&f, r#"{"query":"b"}"#).await;
-            let v = call(&f, r#"{"query":"c"}"#).await;
-
-            assert_eq!(v["error"], "round_limit");
-            assert_eq!(
-                f.fake.search_calls(),
-                2,
-                "⚠️ 第 3 次**没有发请求**才对 —— 发出去就是白花 0.024 元"
-            );
-            let msg = v["message"].as_str().unwrap();
-            assert!(msg.contains("不花钱"), "文案要说清这次没花钱：{msg}");
+            for i in 0..12 {
+                let v = call(&f, &format!(r#"{{"query":"q{i}"}}"#)).await;
+                assert!(
+                    v["error"].is_null(),
+                    "第 {} 次该成功（没有单轮上限）：{v}",
+                    i + 1
+                );
+                assert!(
+                    v["index"].as_str().is_some_and(|s| !s.is_empty()),
+                    "第 {} 次该给出索引：{v}",
+                    i + 1
+                );
+            }
+            assert_eq!(f.fake.search_calls(), 12, "12 次都该真发出去 —— 没有单轮闸");
         });
-    }
-
-    #[test]
-    fn turn_开始会清零本轮计数() {
-        let _g = gate();
-        let f = fixture(vec![]);
-        for _ in 0..MAX_CALLS_PER_TURN {
-            f.runtime.take_call();
-        }
-        assert!(f.runtime.take_call().is_some(), "前提：已撞上限");
-        f.runtime.begin_turn();
-        assert!(f.runtime.take_call().is_none(), "turn 开始必须清零");
     }
 
     // ── 参数 ────────────────────────────────────────────────
@@ -1418,14 +1369,5 @@ mod tests {
         let tool = LegionDataproTool::new(f.runtime.clone());
         assert_eq!(tool.spec().name, legion_core::domain::datapro_tools::NAME);
         assert_eq!(tool.spec().name, "legion-datapro");
-    }
-
-    /// ⭐ datapro 的单轮上限钉在 2。
-    ///
-    /// （`legion-websearch` 的那个 5 次 2026-12-28 已按煊拍板取消，这里只剩
-    /// datapro 一个常量要钉。它成本 4.8 倍、体积最高 107 倍，要不要一并松由煊定。）
-    #[test]
-    fn 单轮上限是_2() {
-        assert_eq!(MAX_CALLS_PER_TURN, 2);
     }
 }

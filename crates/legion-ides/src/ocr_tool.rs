@@ -26,8 +26,6 @@ use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::{json, Value};
 
-use legion_core::domain::ocr_tools::MAX_CALLS_PER_TURN;
-
 use crate::dgc_account::{DgcAccount, DgcError};
 use crate::media_common::{self as mc, Attempt, Endpoint, MediaKind, MediaRuntime, PrecheckError};
 use crate::tools::platform_spec;
@@ -324,18 +322,6 @@ impl Tool for LegionOcrTool {
             Err(e) => return Ok(err_envelope(e.code, e.message, e.hint)),
         };
 
-        if let Some(used) = self.runtime.take_call(MediaKind::Ocr) {
-            return Ok(json!({
-                "error": "round_limit",
-                "message": format!(
-                    "本轮已达 {MAX_CALLS_PER_TURN} 次文字识别上限（已发出去 {used} 次），这一次**没有**发请求，不花钱",
-                ),
-                "hint": "先读完已经落盘的 pages，下一轮再识别新文件；别拿同一份循环试",
-                "changed": [],
-            })
-            .to_string());
-        }
-
         let api = match self.account.resolve() {
             Ok(a) => a,
             Err(e) => {
@@ -516,6 +502,30 @@ mod tests {
             .await;
             assert_eq!(out["error"], "bad_arguments", "{out}");
             assert!(f.fake.biz().is_empty());
+        });
+    }
+
+    /// ⭐ 2026-12-28 煊拍板取消单轮次数上限 —— 这条是**正向**断言：连识 12 次全都放行。
+    ///
+    /// 任何人再塞一个 ≤12 的单轮闸，这条立刻红。
+    #[test]
+    fn 没有单轮上限_连识_12_次都放行() {
+        let _g = gate();
+        block_on(async {
+            let f = tk::fixture((0..12).map(|_| tk::Resp::json(200, two_pages())).collect());
+            let p = tk::write(f.dir.path(), "doc.pdf", &pdf_bytes());
+            let args = serde_json::json!({ "path": p.display().to_string() });
+
+            for i in 0..12 {
+                let out = call(&f, &args).await;
+                assert!(
+                    out["error"].is_null(),
+                    "第 {} 次该成功（没有单轮上限）：{out}",
+                    i + 1
+                );
+                assert_eq!(out["page_count"], 2, "第 {} 次该拿到页数：{out}", i + 1);
+            }
+            assert_eq!(f.fake.biz().len(), 12, "12 次都该真发出去 —— 没有单轮闸");
         });
     }
 }

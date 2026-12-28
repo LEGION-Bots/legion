@@ -23,8 +23,6 @@ use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::{json, Value};
 
-use legion_core::domain::tts_tools::MAX_CALLS_PER_TURN;
-
 use crate::dgc_account::{DgcAccount, DgcError};
 use crate::media_common::{self as mc, Endpoint, MediaKind, MediaRuntime, PrecheckError};
 use crate::tools::platform_spec;
@@ -228,18 +226,6 @@ impl Tool for LegionTtsTool {
             Err(e) => return Ok(err_envelope(e.code, e.message, e.hint)),
         };
 
-        if let Some(used) = self.runtime.take_call(MediaKind::Tts) {
-            return Ok(json!({
-                "error": "round_limit",
-                "message": format!(
-                    "本轮已达 {MAX_CALLS_PER_TURN} 次文字转语音上限（已发出去 {used} 次），这一次**没有**发请求，不花钱",
-                ),
-                "hint": "先听完已经合成的那几段，下一轮再合；别拿同一段循环试",
-                "changed": [],
-            })
-            .to_string());
-        }
-
         let api = match self.account.resolve() {
             Ok(a) => a,
             Err(e) => {
@@ -330,7 +316,8 @@ impl Tool for LegionTtsTool {
 /// 返回的是 tool 的原始 JSON 信封（成功含 `saved.file`，失败含 `error`），
 /// 由调用方解析 —— 判据只在一处（tool 的 call），这里不重复。
 ///
-/// ⚠️ 调用方应每次传**新的 runtime**（per-runtime 单轮计数没有「回合」来重置）。
+/// ⚠️ 调用方应每次传**新的 runtime**（它剩下的只有身份 + 数据根；单轮计数
+///    2026-12-28 已按煊拍板随上限一起删了）。
 ///
 /// `filter_markdown: false` —— 传进来的 text 已经是抽取器剥过记号的纯文本
 /// （`tts-text.ts`）；再让 dgc 剥一遍会把正文里的 `*` / `#` 这类字符也吃掉。
@@ -480,6 +467,38 @@ mod tests {
             let out = call(&f, &serde_json::json!({ "text": "嗨", "format": "mp3" })).await;
             assert_eq!(out["error"], "bad_arguments", "{out}");
             assert!(f.fake.biz().is_empty());
+        });
+    }
+
+    /// ⭐ 2026-12-28 煊拍板取消单轮次数上限 —— 这条是**正向**断言：连合 12 次全都放行。
+    ///
+    /// 任何人再塞一个 ≤12 的单轮闸，这条立刻红。
+    #[test]
+    fn 没有单轮上限_连合_12_次都放行() {
+        let _g = gate();
+        block_on(async {
+            let wav = tk::wav(1.0);
+            let f = tk::fixture(
+                (0..12)
+                    .map(|_| tk::Resp::binary(200, wav.clone(), "audio/wav"))
+                    .collect(),
+            );
+            let args = serde_json::json!({ "text": "你好" });
+
+            for i in 0..12 {
+                let out = call(&f, &args).await;
+                assert!(
+                    out["error"].is_null(),
+                    "第 {} 次该成功（没有单轮上限）：{out}",
+                    i + 1
+                );
+                assert!(
+                    out["saved"]["file"].is_string(),
+                    "第 {} 次该给出落盘路径：{out}",
+                    i + 1
+                );
+            }
+            assert_eq!(f.fake.biz().len(), 12, "12 次都该真发出去 —— 没有单轮闸");
         });
     }
 }
