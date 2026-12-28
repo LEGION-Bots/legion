@@ -687,8 +687,8 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     // ⭐ 专业数据集（#867）—— 跟上面 websearch 同一个形状：装上，由 turn 边界的
     //    共享 hook 按开关 add/remove（默认开 ⇒ 第一个 turn 保留；显式关才摘掉）。
     //
-    // ⚠️ 两个付费工具**各自一个 `Arc<Runtime>`**。websearch 的单轮上限
-    //    2026-12-28 已按煊拍板取消；datapro 还留着自己的那一个（`MAX_CALLS_PER_TURN` = 2）。
+    // ⚠️ 两个付费工具**各自一个 `Arc<Runtime>`**。单轮上限 2026-12-28 已按煊拍板
+    //    全部取消（原来 websearch 5 / datapro 2）—— 两个 runtime 都只剩身份 + 数据根。
     if let Some(rt) = datapro {
         set.add(Arc::new(crate::datapro_tool::LegionDataproTool::new(rt)));
     }
@@ -696,8 +696,8 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     // ⭐ 媒体三件套（#1490）—— 同一条形状：装上，由 turn 边界的共享 hook 按开关
     //    add/remove（默认开 ⇒ 第一个 turn 保留；显式关才摘掉）。
     //
-    // ⚠️ 三个工具**共一个 `Arc<Runtime>`**（一个开关）但**各自一个计数器** ——
-    //    转一段语音不该吃掉一次 OCR 的额度（后者单次成本可高一个量级）。
+    // ⚠️ 三个工具**共一个 `Arc<Runtime>`**（一个开关）。原来还有三个各自的单轮
+    //    计数器（ASR 5 / TTS 3 / OCR 2），2026-12-28 已按煊拍板一起取消。
     if let Some(rt) = media {
         set.add(Arc::new(crate::asr_tool::LegionAsrTool::new(Arc::clone(
             &rt,

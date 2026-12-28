@@ -44,25 +44,23 @@ use crate::domain::agent::ToolDescriptor;
 /// `legion-datapro` 工具的名字（执行体那边也要用，别各写一份）。
 pub const NAME: &str = "legion-datapro";
 
-/// 单轮最多查几次（硬闸）。
-///
-/// # ⚠️ 为什么是 2（`legion-websearch` 原来是 5，2026-12-28 已按煊拍板取消）
-///
-/// | | websearch | datapro |
-/// |---|---|---|
-/// | 单次成本 | 0.005 元 | **0.024 元**（4.8 倍） |
-/// | 单次体积 | ~7 KB | **21 KB ~ 752 KB**（最高 107 倍） |
-///
-/// 5 次 datapro = 0.12 元 + 可能 3.7 MB 落盘。2 次足够一次调研的取证段
-/// （查工商 + 查风险，或者查一家 + 补一条）。
-///
-/// ⚠️ **这是 datapro 自己的池**（它自己的 `AtomicUsize`）。websearch 已经没有
-/// 单轮上限了（2026-12-28 煊拍板取消）—— 这个 2 没动，要不要一并松由煊定。
-///
-/// 三层保护里只有这一层是安全边界（同 `websearch_tools.rs` 的判据）：
-/// toggle 是意图（可能被 bug 绕过）、计费回显是知情（只是告知），
-/// 只有这里 + dgc 余额熔断是真挡住。
-pub const MAX_CALLS_PER_TURN: usize = 2;
+// ⚠️ **没有单轮次数上限**（2026-12-28 煊拍板取消）。
+//
+// 原来这里有一道 `MAX_CALLS_PER_TURN = 2` 的硬闸 —— 当初是按「单次成本
+// 0.024 元（websearch 的 4.8 倍）、体积 21 KB ~ 752 KB（最高 107 倍）」
+// 定的；2026-12-28 煊拍板把它跟 websearch 的 5 次一起取消：「其实 legion 侧
+// 都可以去掉。不限制。将来被投诉了再说。省事。」
+//
+// ⇒ 剩下的防线三条，**都不是**本仓的软门：
+//
+// | 层 | 作用 | 在哪 |
+// |---|---|---|
+// | ① per-agent 调研 toggle（意图） | 让工具从 schema 消失 | `preferences.json` 的 `dataPro` + `capability_sync.rs` |
+// | ② 计费回显（知情） | 每次告诉用户花了多少 | 调用结果里的 `billing` 行 |
+// | ③ **余额准入 + 欠账熔断（-10）+ 限流** | 真挡住 | **dgc 服务端**（本仓改不了，也不该重造一份） |
+//
+// ⚠️ 本地**输入校验**没动（`query` ≤ 200 字）—— 那是 dgc 契约的镜像，
+//    删了只会把本地可读提示变成 400。
 
 pub fn tools() -> Vec<ToolDescriptor> {
     vec![ToolDescriptor {

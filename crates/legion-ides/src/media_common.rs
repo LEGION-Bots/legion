@@ -11,7 +11,7 @@
 //! | [`multipart`] | ASR / OCR | 手拼 multipart 是最容易「看起来对、服务端 400」的一段；两份必然漂 |
 //! | [`billing_line_from_headers`] | TTS（唯一） | 但它必须落到**同一个**格式化函数上（见下） |
 //! | [`explain`] | 三个 | 错误码 → 人话的映射要一致，只有**数字**不同（超时秒数、限流条数） |
-//! | [`MediaRuntime`] | 三个 | 开关与落盘根是同一份；**只有计数器分开** |
+//! | [`MediaRuntime`] | 三个 | 开关与落盘根是同一份（单轮计数 2026-12-28 已按煊拍板取消） |
 //!
 //! # ⚠️ 为什么计费串要绕到 `websearch_tool::billing_line`
 //!
@@ -240,16 +240,18 @@ fn percent_decode(s: &str) -> String {
 
 /// 三个媒体工具**共用**的跨轮状态（形状同 `WebSearchRuntime` / `DataproRuntime`）。
 ///
-/// # ⚠️ 一个 runtime、**三个计数器**
+/// # ⚠️ 只剩身份 + 数据根（单轮次数上限 2026-12-28 已按煊拍板取消）
 ///
-/// | | 共用 | 分开 |
+/// | 字段 | 谁读 | 谁写 |
 /// |---|---|---|
-/// | 开关 | ✅（`enabled()`，per-agent） | |
-/// | 落盘根 | ✅（`data_root`） | |
-/// | **单轮计数** | | ❌ ASR / TTS / OCR 各一格 |
+/// | `data_root` | 执行体（落盘）／hook（读开关） | 构造时定 |
+/// | `agent_id` | **`enabled()` 拿它去查自己那一格** | 构造时定（永不变） |
 ///
-/// 分开的理由跟 datapro 不同池一样：转一段语音不该吃掉一次 OCR 的额度
-/// （OCR 单次成本可以高一个数量级）。共用一个池 = 「谁先调谁占便宜」。
+/// 原来这里还有 ASR / TTS / OCR **三个各自的 `AtomicUsize`**（外加
+/// `MediaKind::max_calls_per_turn()` / `begin_turn()` / `take_call()`）。
+/// 2026-12-28 煊拍板把 legion 侧的单轮次数硬闸全删了（websearch / datapro /
+/// 媒体三件套一起），现在没有计数要清、没有上限要判。剩下的防线三条
+/// （开关 / 计费回显 / dgc 服务端准入 + 熔断 + 限流）见 `legion_core::domain::asr_tools` 的文件内注释。
 ///
 /// ⚠️ 一个 runtime 而不是三个：开关只有**一份**（“媒体工具”开不开），
 /// 三个 runtime 就得三份读盘 + 三份 `enabled()`，而它们必然一致 —— 那是
@@ -258,12 +260,9 @@ pub struct MediaRuntime {
     data_root: PathBuf,
     /// 服务哪个 agent（`None` ⇒ 开关恒关，判据见 `WebSearchRuntime::enabled`）。
     agent_id: Option<String>,
-    asr_calls: AtomicUsize,
-    tts_calls: AtomicUsize,
-    ocr_calls: AtomicUsize,
 }
 
-/// 哪个媒体能力（计数器 / 上限 / 落盘子目录都按它分派）。
+/// 哪个媒体能力（落盘子目录与人话名按它分派）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
     Asr,
@@ -278,15 +277,6 @@ impl MediaKind {
             Self::Asr => "asr",
             Self::Tts => "tts",
             Self::Ocr => "ocr",
-        }
-    }
-
-    /// 单轮上限（**只有一份字面量**：在 `legion_core` 的声明里）。
-    pub fn max_calls_per_turn(self) -> usize {
-        match self {
-            Self::Asr => legion_core::domain::asr_tools::MAX_CALLS_PER_TURN,
-            Self::Tts => legion_core::domain::tts_tools::MAX_CALLS_PER_TURN,
-            Self::Ocr => legion_core::domain::ocr_tools::MAX_CALLS_PER_TURN,
         }
     }
 
@@ -305,9 +295,6 @@ impl MediaRuntime {
         Self {
             data_root: data_root.into(),
             agent_id,
-            asr_calls: AtomicUsize::new(0),
-            tts_calls: AtomicUsize::new(0),
-            ocr_calls: AtomicUsize::new(0),
         }
     }
 
@@ -352,28 +339,6 @@ impl MediaRuntime {
                 );
                 false
             }
-        }
-    }
-
-    /// 新的一轮 —— **三个计数器一起清**。
-    pub fn begin_turn(&self) {
-        self.asr_calls.store(0, Ordering::Relaxed);
-        self.tts_calls.store(0, Ordering::Relaxed);
-        self.ocr_calls.store(0, Ordering::Relaxed);
-    }
-
-    /// 本轮还有额度吗？有就消耗一次。`Some(已用)` = 撞上限了。
-    pub(crate) fn take_call(&self, kind: MediaKind) -> Option<usize> {
-        let counter = match kind {
-            MediaKind::Asr => &self.asr_calls,
-            MediaKind::Tts => &self.tts_calls,
-            MediaKind::Ocr => &self.ocr_calls,
-        };
-        let used = counter.fetch_add(1, Ordering::Relaxed) + 1;
-        if used > kind.max_calls_per_turn() {
-            Some(used - 1)
-        } else {
-            None
         }
     }
 }

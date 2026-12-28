@@ -23,10 +23,8 @@ use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::{json, Value};
 
-use legion_core::domain::asr_tools::MAX_CALLS_PER_TURN;
-
 use crate::dgc_account::{DgcAccount, DgcError};
-use crate::media_common::{self as mc, Attempt, Endpoint, MediaKind, MediaRuntime, PrecheckError};
+use crate::media_common::{self as mc, Attempt, Endpoint, MediaRuntime, PrecheckError};
 use crate::tools::platform_spec;
 use crate::websearch_tool::{err_envelope, AccountSource};
 
@@ -247,20 +245,7 @@ impl Tool for LegionAsrTool {
             Err(e) => return Ok(err_envelope(e.code, e.message, e.hint)),
         };
 
-        // ── ② 单轮上限（唯一绕不过的一层，同样在发请求之前）──
-        if let Some(used) = self.runtime.take_call(MediaKind::Asr) {
-            return Ok(json!({
-                "error": "round_limit",
-                "message": format!(
-                    "本轮已达 {MAX_CALLS_PER_TURN} 次语音转文字上限（已发出去 {used} 次），这一次**没有**发请求，不花钱",
-                ),
-                "hint": "先把手头这几段转完、读完结果，下一轮再转；别拿同一段循环试",
-                "changed": [],
-            })
-            .to_string());
-        }
-
-        // ── ③ 账户（生产每次现造，见 `AccountSource` 的注释）──
+        // ── ② 账户（生产每次现造，见 `AccountSource` 的注释）──
         let api = match self.account.resolve() {
             Ok(a) => a,
             Err(e) => {
@@ -319,7 +304,8 @@ impl Tool for LegionAsrTool {
 /// 返回的是 tool 的原始 JSON 信封（成功含 `text`，失败含 `error`），
 /// 由调用方解析 —— 判据只在一处（tool 的 call），这里不重复。
 ///
-/// ⚠️ 调用方应每次传**新的 runtime**（per-runtime 单轮计数没有「回合」来重置）。
+/// ⚠️ 调用方应每次传**新的 runtime**（它剩下的只有身份 + 数据根；单轮计数
+///    2026-12-28 已按煊拍板随上限一起删了）。
 pub async fn transcribe_file(
     runtime: Arc<MediaRuntime>,
     account: Arc<DgcAccount>,
@@ -334,7 +320,6 @@ pub async fn transcribe_file(
 mod tests {
     use super::*;
     use crate::media_common::testkit as tk;
-    use legion_core::domain::asr_tools::MAX_CALLS_PER_TURN as ASR_MAX;
 
     /// ⚠️ 碰 `REFRESH_GATE`（进程级 token 缓存）的测试第一行都要拿这把锁 ——
     /// 转调 crate 级那把（**别在本模块再造一把**，各自持锁等于没锁）。
@@ -458,24 +443,30 @@ mod tests {
         });
     }
 
+    /// ⭐ 2026-12-28 煊拍板取消单轮次数上限 —— 这条是**正向**断言：连转 12 次全都放行。
+    ///
+    /// 任何人再塞一个 ≤12 的单轮闸，这条立刻红（原来那条「撞单轮上限_不发请求」
+    /// 随上限一起删了）。
     #[test]
-    fn 撞单轮上限_不发请求() {
+    fn 没有单轮上限_连转_12_次都放行() {
         let _g = gate();
         block_on(async {
-            let script = (0..ASR_MAX)
+            let script = (0..12)
                 .map(|_| tk::Resp::json(200, ok_body("嗯", 1000)))
                 .collect();
             let f = tk::fixture(script);
             let p = tk::write(f.dir.path(), "rec.wav", &tk::wav(1.0));
 
-            for _ in 0..ASR_MAX {
+            for i in 0..12 {
                 let out = call(&f, &p).await;
-                assert!(out["text"].is_string(), "前 {ASR_MAX} 次该成功：{out}");
+                assert!(
+                    out["error"].is_null(),
+                    "第 {} 次该成功（没有单轮上限）：{out}",
+                    i + 1
+                );
+                assert!(out["text"].is_string(), "第 {} 次该有 text：{out}", i + 1);
             }
-            let out = call(&f, &p).await;
-            assert_eq!(out["error"], "round_limit", "{out}");
-            assert!(out["message"].as_str().unwrap().contains("没有"));
-            assert_eq!(f.fake.biz().len(), ASR_MAX, "超限那一次不该发请求");
+            assert_eq!(f.fake.biz().len(), 12, "12 次都该真发出去 —— 没有单轮闸");
         });
     }
 }

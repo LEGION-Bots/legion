@@ -9,8 +9,8 @@
 //!    ⇒ 缓存目录**有上限**（条数 + 字节），超了按最久未用淘汰（见 `prune_cache`）。
 //! 3. **调一次 tool**（`legion_ides::tts_tool::synthesize_text`）—— 能力是 agent 也在用的
 //!    同一份；本文件不重新实现 TTS。
-//! 4. **每次调用 new 一个 MediaRuntime** —— 避开 tool 的 per-runtime 单轮计数
-//!    （那是给 agent 回合用的；webui 朗读是用户直接触发，没有「回合」边界）。
+//! 4. **每次调用 new 一个 MediaRuntime** —— 跟 agent 那条路一样（单轮计数 2026-12-28
+//!    已按煊拍板取消，runtime 只剩身份 + 数据根；保持「每次调用一份」的形状）。
 //!
 //! ## 音色（`voice_id`）怎么来
 //!

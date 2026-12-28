@@ -1068,7 +1068,11 @@ mod tests {
             let f = fixture((0..12).map(|_| ok_search(0)).collect::<Vec<_>>());
             for i in 0..12 {
                 let v = call(&f, r#"{"query":"x"}"#).await;
-                assert!(v["error"].is_null(), "第 {i} 次该成功（没有单轮上限）：{v}");
+                assert!(
+                    v["error"].is_null(),
+                    "第 {} 次该成功（没有单轮上限）：{v}",
+                    i + 1
+                );
             }
             assert_eq!(
                 f.fake.search_calls(),

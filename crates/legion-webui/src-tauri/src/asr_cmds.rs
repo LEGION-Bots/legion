@@ -10,8 +10,8 @@
 //! 1. 把前端传来的 base64 解成 WAV 字节，先挡掉非法输入（**花钱之前**）；
 //! 2. 临时落盘（TempDir，RAII，函数退出自动删，含错误路径）；
 //! 3. 调一次 tool，把它的 JSON 信封翻成前端能用的 `{text}` 或 `Err(String)`；
-//! 4. 每次调用 new 一个 MediaRuntime —— 避开 tool 的 per-runtime 单轮计数
-//!    （那是给 agent 回合用的，webui 语音输入是用户直接触发，没有「回合」边界）。
+//! 4. 每次调用 new 一个 MediaRuntime —— 跟 agent 那条路一样（单轮计数 2026-12-28
+//!    已按煊拍板取消，runtime 只剩身份 + 数据根；保持「每次调用一份」的形状）。
 
 use std::sync::Arc;
 

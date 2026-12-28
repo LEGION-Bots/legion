@@ -5,11 +5,12 @@
 //!
 //! ```text
 //! Stage::TurnStart
-//!   ① 本轮计数清零（只剩 `legion-datapro` 2 次 —— `legion-websearch` 那个 5 次
-//!      2026-12-28 已按煊拍板取消）
-//!   ② 一次读出**全部**能力的开关
-//!   ③ 算出目标集合，与当前工具表**一次性** diff
+//!   ① 一次读出**全部**能力的开关
+//!   ② 算出目标集合，与当前工具表**一次性** diff
 //! ```
+//!
+//! ⚠️ 2026-12-28：websearch / datapro / 媒体三件套的**单轮次数上限全删了**（煊拍板），
+//! 所以这个 hook 不再有「先清本轮计数」那一步 —— 现在只管开关对齐。
 //!
 //! # ⚠️ 为什么是**一个** hook 管全部能力，而不是「一个能力一个 hook」
 //!
@@ -303,16 +304,9 @@ impl CapabilitySyncHook {
     /// `TurnCtx` 得把整个 ides-core 的 turn 上下文搬来 —— 那是测「hook 装没装上」，
     /// 不是测「开关对齐对不对」。这两件事本来就该分开验。
     pub fn on_turn_start(&self) -> CapabilityReport {
-        // ① 计数清零**先做**：哪怕下面 add/remove 出问题，本轮也该从 0 开始数。
-        //    ⚠️ 只剩 datapro 还有单轮上限了 —— websearch 的那个
-        //    （`MAX_CALLS_PER_TURN`）2026-12-28 已按煊拍板整个取消，没计数可清。
-        if let Some(rt) = &self.datapro {
-            rt.begin_turn();
-        }
-        // 媒体三件套：**一个 runtime 里三个计数器一起清**
-        if let Some(rt) = &self.media {
-            rt.begin_turn();
-        }
+        // ⚠️ 原来这里先清两个 runtime 的本轮计数（datapro + 媒体三件套）。
+        //    2026-12-28 单轮次数上限全删了（煊拍板）—— 没有计数可清，
+        //    `on_turn_start` 现在只剩「开关对齐」这一件事。
         self.sync()
     }
 }
@@ -412,7 +406,6 @@ impl Hook for CapabilitySyncHook {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use legion_core::domain::datapro_tools::MAX_CALLS_PER_TURN as DP_MAX;
     use legion_core::preferences::Preferences;
     use std::collections::BTreeMap;
 
@@ -591,28 +584,23 @@ mod tests {
         assert!(has(&e.set, datapro_tools::NAME));
     }
 
-    // ── 计数清零 ───────────────────────────────────────────
+    // ── turn 边界仍经过 on_turn_start ──────────────
     //
-    // ⚠️ 2026-12-28：websearch 的单轮上限已按煊拍板取消（`MAX_CALLS_PER_TURN` 删了）。
-    // 原先这里有两条：「turn_start_两个能力各自清零」与「两个能力额度不互相抢」
-    // —— 测的都是「websearch 和 datapro 各有自己的额度池」。现在只剩 datapro 一个池，
-    // 所以只剩「hook 在 turn 边界把它清零」这一条要验。
+    // ⚠️ 2026-12-28：websearch / datapro / 媒体三件套的单轮次数上限全删了（煊拍板），
+    // 原先这里那三条「两个能力各自清零 / 额度不互相抢 / hook 在 turn 边界清调研计数」
+    // 都没有对象了。但 `on_turn_start` 这条路**还得有东西验** —— 它现在只剩开关对齐。
 
     #[test]
-    fn turn_start_清掉调研的计数() {
+    fn turn_start_照旧做开关对齐() {
         let e = env();
-        set_flags(e.dir.path(), Some(true), Some(true));
+        set_flags(e.dir.path(), Some(true), Some(false));
         let h = hook(&e);
 
-        // 假装上一轮用满了
-        for _ in 0..DP_MAX {
-            e.dp.take_call();
-        }
-        assert!(e.dp.take_call().is_some(), "前提：调研已撞上限");
+        let r = h.on_turn_start();
 
-        h.on_turn_start();
-
-        assert!(e.dp.take_call().is_none(), "turn 开始必须清调研的计数");
+        assert!(r.websearch_enabled && !r.datapro_enabled);
+        assert!(has(&e.set, websearch_tools::NAME));
+        assert!(!has(&e.set, datapro_tools::NAME));
     }
 
     // ── 保守方向 ───────────────────────────────────────────

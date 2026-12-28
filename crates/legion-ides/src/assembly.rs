@@ -231,7 +231,8 @@ pub struct AssembleOpts {
     /// ⚠️ 跟 `websearch` / `datapro` 一样是**独立字段**，因为它们上线节奏不同
     /// （媒体三件套得先等 dgc 侧上生产 —— 那是 2026-12-12 才发生的事）。
     ///
-    /// ⚠️ 一个 spec 管**三个**工具（一个开关、三个计数器）—— 见 `media_common::MediaRuntime`。
+    /// ⚠️ 一个 spec 管**三个**工具（一个开关；原来还有三个各自的单轮计数器，
+    /// 2026-12-28 已按煊拍板取消）—— 见 `media_common::MediaRuntime`。
     pub media: Option<PaidCapabilitySpec>,
 
     /// ⭐ **界面那边的展示口**（2026-11-23）—— `None` = 这个环境没界面。
