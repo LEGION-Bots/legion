@@ -642,10 +642,10 @@ pub fn assemble_streaming_with_refresh(
     if let Some(view) = memory_view {
         deps = deps.with_memory(view);
     }
-    // ⭐ 联网搜索（#855）—— **三样共用同一个 `Arc`**：
-    //    ① `ToolDeps` 里的执行体（计数 + 判上限）
-    //    ② 下面装进 agent 的 hook（每轮清零）
-    //    ③ 无第三份 —— 它们必须是同一个，否则 hook 清零的是另一个计数器。
+    // ⭐ 联网搜索（#855）—— **两份共用同一个 `Arc`**：
+    //    ① `ToolDeps` 里的执行体
+    //    ② 下面装进 agent 的 hook（turn 边界按开关 add/remove）
+    //    （单轮计数 2026-12-28 已按煊拍板取消 —— 这个 runtime 只剩身份 + 数据根）
     //
     // ⚠️ `agent.id` 在这里传进去，是**绑身份**（永不变），不是读开关。
     //    开关的值由 `enabled()` 每轮现读（用户的 toggle 随时会变）。
@@ -668,7 +668,7 @@ pub fn assemble_streaming_with_refresh(
     }
     // ⭐ 专业数据集（#867）—— 跟上面**平行**，不是复用。
     //
-    // ⚠️ 两个 `Arc<Runtime>` 必须与 `CapabilitySyncHook` 持的是**同一个**：
+    // ⚠️ 这个 `Arc<Runtime>` 必须与 `CapabilitySyncHook` 持的是**同一个**：
     //    hook 清的是这里的计数器，执行体读的也是这里的。传两份就等于
     //    「hook 清零了一个计数器，执行体数的是另一个」——两边的额度就永远对不上。
     let datapro_runtime = datapro.map(|spec| {
@@ -1406,10 +1406,10 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     if let Some(view) = memory_view {
         deps = deps.with_memory(view);
     }
-    // ⭐ 联网搜索（#855）—— **三样共用同一个 `Arc`**：
-    //    ① `ToolDeps` 里的执行体（计数 + 判上限）
-    //    ② 下面装进 agent 的 hook（每轮清零）
-    //    ③ 无第三份 —— 它们必须是同一个，否则 hook 清零的是另一个计数器。
+    // ⭐ 联网搜索（#855）—— **两份共用同一个 `Arc`**：
+    //    ① `ToolDeps` 里的执行体
+    //    ② 下面装进 agent 的 hook（turn 边界按开关 add/remove）
+    //    （单轮计数 2026-12-28 已按煊拍板取消 —— 这个 runtime 只剩身份 + 数据根）
     //
     // ⚠️ `agent.id` 在这里传进去，是**绑身份**（永不变），不是读开关。
     //    开关的值由 `enabled()` 每轮现读（用户的 toggle 随时会变）。
@@ -1432,7 +1432,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     }
     // ⭐ 专业数据集（#867）—— 跟上面**平行**，不是复用。
     //
-    // ⚠️ 两个 `Arc<Runtime>` 必须与 `CapabilitySyncHook` 持的是**同一个**：
+    // ⚠️ 这个 `Arc<Runtime>` 必须与 `CapabilitySyncHook` 持的是**同一个**：
     //    hook 清的是这里的计数器，执行体读的也是这里的。传两份就等于
     //    「hook 清零了一个计数器，执行体数的是另一个」——两边的额度就永远对不上。
     let datapro_runtime = datapro.map(|spec| {

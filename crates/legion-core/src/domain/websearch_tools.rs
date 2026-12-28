@@ -38,22 +38,21 @@ use crate::domain::agent::ToolDescriptor;
 /// （执行体、hook、前端都读它，没有第二份字面量）—— 但要先问一句。
 pub const NAME: &str = "legion-websearch";
 
-/// 单轮最多搜几次（硬闸，见 #855 §8）。
-///
-/// # ⚠️ 为什么是「单轮」而不是「每次会话」
-///
-/// legion **没有 subagent 工具**（全仓 grep `subagent|sub_agent|spawn_agent`
-/// 只命中进程注册表）⇒ dsh 那种「agent 扇出子代理把额度跑爆」在结构上不可能发生。
-/// 能发生的只有**单 agent 一轮里循环调**，5 次足够一次调研。
-///
-/// # ⚠️ 三层保护里只有这一层是安全边界
-///
-/// | 层 | 作用 | 能被绕过吗 |
-/// |---|---|---|
-/// | ① toggle（意图） | 让工具从 schema 消失 | 可能被 bug 绕过 |
-/// | ② 计费回显（知情） | 每次告诉用户花了多少 | 只是告知 |
-/// | ③ **单轮上限 + dgc 余额/熔断（止损）** | 真挡住 | **绕不过** |
-pub const MAX_CALLS_PER_TURN: usize = 5;
+// ⚠️ **没有单轮次数上限**（2026-12-28 煊拍板取消）。
+//
+// 原来这里有一道 `MAX_CALLS_PER_TURN = 5` 的硬闸（#855 §8 的「三层保护」），
+// 它挡下了真实的深度调研：全库 17 次 `round_limit` / 7 个 turn，最典型的一轮
+// 8 条彼此独立的 query，前 5 条回来了、后 3 条被挡，那个 turn 直接结束
+// （agent 没有换路，是那 3 个题没查成）。煊的原话：「不需要替用户做软门
+// 干扰 agent 的工作。因为确实有的调研是需要深入很多次的。」
+//
+// ⇒ 剩下的防线三条，**都不是**本仓的软门：
+//
+// | 层 | 作用 | 在哪 |
+// |---|---|---|
+// | ① per-agent 联网 toggle（意图） | 让工具从 schema 消失 | `preferences.json` 的 `webSearch` + `capability_sync.rs` |
+// | ② 计费回显（知情） | 每次告诉用户花了多少 | 调用结果里的 `billing` 行 |
+// | ③ **余额准入 + 欠账熔断（-10）+ 限流** | 真挡住 | **dgc 服务端**（本仓改不了，也不该重造一份） |
 
 pub fn tools() -> Vec<ToolDescriptor> {
     vec![ToolDescriptor {
@@ -66,10 +65,9 @@ pub fn tools() -> Vec<ToolDescriptor> {
         // ⚠️ 「每次扣积分」和「本机另有搜索工具」这两条**必须留**：
         //    它们是**选择依据**（选错 = 花错人的钱），不是用法说明。
         description: Some(
-            "联网搜索（dgc 托管）。**每次调用扣用户的 dgc 积分** —— 只在真需要现网信息时用。\n\
+            "联网搜索（dgc 托管）。**每次调用扣用户的 dgc 积分**。\n\
              \n\
              ⚠️ 读 `summary`，不是 `snippet`。\n\
-             ⚠️ 结果带 `score`；分低=没打中（自造词尤其），换通用技术词重搜。\n\
              ⚠️ 本机另有 `web_search`（volcengine 等）—— 那是用户自己的 key，别混着用。"
                 .to_string(),
         ),
@@ -84,7 +82,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 50,
-                    "description": "要几条结果，默认 3。⚠️ 每条约 2.4 KB（summary 常常上千字），要 10 条约 24 KB、很吃上下文。上游上限 50，超了会被夹紧"
+                    "description": "要几条结果，默认 3。每条约 2.4 KB（summary 常常上千字），要 10 条约 24 KB。上游上限 50，超了会被夹紧"
                 }
             },
             "required": ["query"]

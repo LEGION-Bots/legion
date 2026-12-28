@@ -4,7 +4,7 @@
 //!
 //! | 层 | 谁验 |
 //! |---|---|
-//! | 参数解析 / 错误码分支 / 信封 / 单轮上限 | `websearch_tool.rs` 的单测（假 `DgcTransport`） |
+//! | 参数解析 / 错误码分支 / 信封 | `websearch_tool.rs` 的单测（假 `DgcTransport`） |
 //! | **真 HTTP 往返 + 真 URL 拼接 + 真 session 读取** | **本文件** |
 //! | 真上游的 summary 长度 / 延迟 / token 过期 | cet 那台机器（真 dgc） |
 //!

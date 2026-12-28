@@ -434,7 +434,8 @@ impl PlatformToolset {
         //
         // ⚠️ 形状跟上面 websearch **完全同构**（声明无条件 / 执行体装配时装 /
         //    turn 边界按开关 add-remove），但它有**自己的**单轮计数（`MAX_CALLS_PER_TURN`
-        //    = 2，websearch 是 5）—— 成本 4.8 倍、体积最高 107 倍，不能共用一个额度池。
+        //    = 2）—— websearch 那个 5 次的上限 2026-12-28 已按煊拍板取消，这一个没动
+        //    （成本 4.8 倍、体积最高 107 倍，要不要一并松由煊定）。
         //
         // ⚠️ 两个付费能力的运行时对齐**是同一个 hook**（`capability_sync.rs`），
         //    不是两个 —— 一个 turn 里两次改工具表会把 prompt cache 废两遍（见那个文件头）。
