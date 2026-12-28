@@ -42,6 +42,8 @@ const src = stripComments(read("./TodoDrawer.svelte"));
 /** 模板区（`<style>` 之前）—— 只看模板里的接线 */
 const template = src.split("<style>")[0] ?? "";
 const panelSrc = stripComments(read("./TodoPanel.svelte"));
+/** 条目右键菜单的「派给 ▸」2026-12-28 抽去了组件（待办页 + 部门白板右栏共用） */
+const menuSrc = stripComments(read("./TodoItemMenu.svelte"));
 
 // ════════════════════════════════════════════════════════════════
 // 1. 外形：shadcn Select（跟「列表」那一行同一副）
@@ -117,9 +119,11 @@ describe("抽屉「归属」下拉 —— 跟右键「派给 ▸」共用同一�
     expect(template).toContain("{#each candidates as name (name)}");
   });
 
-  it("右键「派给 ▸」也还在、并且走同一个 assigneeCandidates", () => {
-    expect(panelSrc).toContain("assigneeCandidates(todoStore.items, agentIds.ids)");
-    expect(panelSrc).toContain("assigneeMenuValue(item.assignee)");
+  it("右键「派给 ▸」也还在（在 TodoItemMenu 组件里）、并且走同一个 assigneeCandidates", () => {
+    expect(menuSrc).toContain("assigneeCandidates(todoStore.items, agentIds.ids)");
+    expect(menuSrc).toContain("assigneeMenuValue(item.assignee)");
+    // 不许两处各写一份候选：面板本身不再有 assigneeCandidates
+    expect(panelSrc).not.toContain("assigneeCandidates(");
   });
 
   it("拉不到 agent 列表时要看得见（不是静默只剩两项）", () => {

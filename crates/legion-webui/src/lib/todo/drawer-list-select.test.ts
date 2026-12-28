@@ -40,7 +40,8 @@ const src = stripComments(read("./TodoDrawer.svelte"));
 /** 模板区（`<style>` 之前）—— 只看模板里的接线 */
 const template = src.split("<style>")[0] ?? "";
 const storeSrc = stripComments(read("./store.svelte.ts"));
-const panelSrc = stripComments(read("./TodoPanel.svelte"));
+/** 条目右键菜单（移动到 ▸）2026-12-28 抽去了组件；面板本身不再持有那段 */
+const panelSrc = stripComments(read("./TodoItemMenu.svelte"));
 
 // ════════════════════════════════════════════════════════════════
 // 1. 外形：shadcn Select（老板拍的 A：下拉，不是「归属」那种内联展开）
@@ -117,8 +118,13 @@ describe("抽屉「列表」下拉 —— 跟右键「移动到 ▸」共用同�
     expect(def, "store 里应恰好一个 moveItemToList 定义").toBe(1);
     expect(
       (panelSrc.match(/todoStore\.moveItemToList\(/g) ?? []).length,
-      "面板右键应有一处调用",
+      "右键菜单（TodoItemMenu，待办页 + 白板共用）应有一处调用",
     ).toBe(1);
+    // 面板与白板都不许自己再调一遍（共用那一份就已经够了）
+    expect(
+      (stripComments(read("./TodoPanel.svelte")).match(/todoStore\.moveItemToList\(/g) ?? []).length,
+      "TodoPanel 不再另写一处",
+    ).toBe(0);
     expect(
       (src.match(/todoStore\.moveItemToList\(/g) ?? []).length,
       "抽屉应有一处调用",
