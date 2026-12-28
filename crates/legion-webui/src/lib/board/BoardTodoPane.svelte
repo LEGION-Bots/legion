@@ -18,7 +18,13 @@
    * | 勾完成 | `todoStore.markDone` —— **单向**（done 是终态，点圈 = 点行 = 打开详情）|
    * | 点行 | `todoStore.openItem` → `TodoDrawer`（由 `BoardPanel` 挂在板面的 relative 容器上）|
    * | 新建一条 | 底部**单行小条**（照待办页 `.compose`：`InputGroup.Root` + `MarkdownInput` plain/singleLine）→ `todoStore.createItem` 落到本部门那张列表 |
-   * | 不做的 | 看板视图 / 右键菜单 —— 那些去待办页（这栏是「看一眼」，不是第二个待办面板）|
+   * | 右键菜单 | `TodoItemMenu`（跟待办页列表行 / 看板卡片**共用那一份**）：移动到 ▸ / 派给 ▸ / 移入废纸篓 |
+   * | 不做的 | 看板视图 —— 那个去待办页（这栏是「看一眼」，不是第二个待办面板）|
+   *
+   * ⭐ 右键菜单（2026-12-28，煊：「待办指派会通知 agent 是待办那边的行为，部门白板的待办要对齐」）：
+   *   这里原来没有右键 —— 派给人得先点行开抽屉、再下拉「归属」，跟待办页的右键「派给 ▸」
+   *   是两个习惯。现在每行包 `ContextMenu.Root`，菜单内容直接用 `todo/TodoItemMenu.svelte`
+   *   （写库仍走 `todoStore.patchItem` → `updateTodoItem` → `todo_notify`：同一条管线）。
    *
    * ⚠️ **不进 `todoStore` 之外另查一份**：另查一份就得另搭详情抽屉（`TodoDrawer` 绑的是
    *    `todoStore.openedItem`），写完还要两头同步。代价是「进板面会把待办页的选中项换成
@@ -29,6 +35,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import * as ContextMenu from "$lib/components/ui/context-menu/index.js";
   import { cn } from "$lib/utils.js";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
   import Check from "@lucide/svelte/icons/check";
@@ -37,6 +44,7 @@
   import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "$lib/todo/store.svelte";
   import { LIST_GROUP_ORDER } from "$lib/todo/collapsed";
+  import TodoItemMenu from "$lib/todo/TodoItemMenu.svelte";
   import {
     dueLabel,
     groupForListView,
@@ -182,92 +190,97 @@
               {#each groups[key] as item (item.id)}
                 {@const assignee = assigneeText(item)}
                 {@const due = dueLabel(item.dueAt, nowMs, td.due)}
-                <div
-                  class="hover:bg-accent group relative flex items-start gap-2 rounded-md px-2 py-1.5"
-                  class:bg-accent={todoStore.openedItem?.id === item.id}
-                  data-testid="board-todo-row"
-                >
-                  <!--
-                    整行可点 = 一颗盖满行的真按钮（Button 基元；内容 pointer-events-none 透过去）。
-                    ⚠️ 不再给外层 div 挂 role="button" + tabindex —— 里面那颗勾选圈也是 Button，
-                    套在 role=button 里就是 nested-interactive（axe 会报）。
-                    ⚠️ `e.currentTarget.focus()` 不能省（1803 复核 nit）：`TodoDrawer` 关抽屉靠
-                      `returnFocusTo = document.activeElement`。Chromium 点按钮会帮忙聚焦，
-                      Safari / macOS 不会 ⇒ 焦点掉回 body。
-                  -->
-                  <Button
-                    variant="ghost"
-                    class="absolute inset-0 h-auto w-auto rounded-md p-0 hover:bg-transparent"
-                    aria-label={item.content}
-                    data-testid="board-todo-open"
-                    onclick={(e) => {
-                      e.currentTarget.focus();
-                      todoStore.openItem(item);
-                    }}
-                  ></Button>
-                  <!--
-                    ⚠️ 「进行中」的转圈用**自己的子元素**（`span.bd-spinner`）而不是给 Button 挂
-                      `::before` —— Svelte 的 scoped `<style>` 只给本组件模板里的元素加 hash 类，
-                      `<Button>` 渲染出来的根元素拿不到（实测 computed animation-name = none）。
-                    ⚠️ 圆环也是同一个原因画在 Button 里的 `span` 上（`inset-[3.5px]`），
-                      span 在 DOM 里排在图标前面 ⇒ ✓ / − 自然盖在圆环上面，不用 z-index。
-                    ⚠️ Button = 24×24 命中区（`icon-xs`）；原 16×16 会被 axe 判 target-size。
-                  -->
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    class="group relative size-6 shrink-0 rounded-full p-0 hover:bg-transparent"
-                    aria-label={item.status === "done"
-                      ? td.actions.doneLocked(item.content)
-                      : td.actions.markDone(item.content)}
-                    onclick={(e) => {
-                      e.stopPropagation();
-                      // done 是终态：点圈 = 打开详情（同 TodoPanel）
-                      if (item.status === "done") {
-                        todoStore.openItem(item);
-                        return;
-                      }
-                      void todoStore.markDone(item);
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      class={cn(
-                        "pointer-events-none absolute inset-[3.5px] rounded-full border-[1.5px] transition-colors",
-                        ringClass(item),
-                      )}
-                    ></span>
-                    {#if item.status === "doing"}
-                      <span class="bd-spinner" aria-hidden="true"></span>
-                    {:else if item.status === "done"}
-                      <Check class="relative size-3 text-[color:var(--pane)]" />
-                    {:else if item.status === "cancelled"}
-                      <Minus class="relative size-3 text-[color:var(--text-3)]" />
-                    {/if}
-                  </Button>
-                  <div class="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span class={cn("line-clamp-2 text-sm", titleClass(item))}>{item.content}</span>
-                    {#if assignee !== null || due || item.notes.length > 0}
-                      <div class="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
-                        {#if assignee !== null}
-                          <span>@{assignee}</span>
+                <ContextMenu.Root>
+                  <ContextMenu.Trigger class="contents">
+                    <div
+                      class="hover:bg-accent group relative flex items-start gap-2 rounded-md px-2 py-1.5"
+                      class:bg-accent={todoStore.openedItem?.id === item.id}
+                      data-testid="board-todo-row"
+                    >
+                      <!--
+                        整行可点 = 一颗盖满行的真按钮（Button 基元；内容 pointer-events-none 透过去）。
+                        ⚠️ 不再给外层 div 挂 role="button" + tabindex —— 里面那颗勾选圈也是 Button，
+                        套在 role=button 里就是 nested-interactive（axe 会报）。
+                        ⚠️ `e.currentTarget.focus()` 不能省（1803 复核 nit）：`TodoDrawer` 关抽屉靠
+                          `returnFocusTo = document.activeElement`。Chromium 点按钮会帮忙聚焦，
+                          Safari / macOS 不会 ⇒ 焦点掉回 body。
+                      -->
+                      <Button
+                        variant="ghost"
+                        class="absolute inset-0 h-auto w-auto rounded-md p-0 hover:bg-transparent"
+                        aria-label={item.content}
+                        data-testid="board-todo-open"
+                        onclick={(e) => {
+                          e.currentTarget.focus();
+                          todoStore.openItem(item);
+                        }}
+                      ></Button>
+                      <!--
+                        ⚠️ 「进行中」的转圈用**自己的子元素**（`span.bd-spinner`）而不是给 Button 挂
+                          `::before` —— Svelte 的 scoped `<style>` 只给本组件模板里的元素加 hash 类，
+                          `<Button>` 渲染出来的根元素拿不到（实测 computed animation-name = none）。
+                        ⚠️ 圆环也是同一个原因画在 Button 里的 `span` 上（`inset-[3.5px]`），
+                          span 在 DOM 里排在图标前面 ⇒ ✓ / − 自然盖在圆环上面，不用 z-index。
+                        ⚠️ Button = 24×24 命中区（`icon-xs`）；原 16×16 会被 axe 判 target-size。
+                      -->
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        class="group relative size-6 shrink-0 rounded-full p-0 hover:bg-transparent"
+                        aria-label={item.status === "done"
+                          ? td.actions.doneLocked(item.content)
+                          : td.actions.markDone(item.content)}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          // done 是终态：点圈 = 打开详情（同 TodoPanel）
+                          if (item.status === "done") {
+                            todoStore.openItem(item);
+                            return;
+                          }
+                          void todoStore.markDone(item);
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          class={cn(
+                            "pointer-events-none absolute inset-[3.5px] rounded-full border-[1.5px] transition-colors",
+                            ringClass(item),
+                          )}
+                        ></span>
+                        {#if item.status === "doing"}
+                          <span class="bd-spinner" aria-hidden="true"></span>
+                        {:else if item.status === "done"}
+                          <Check class="relative size-3 text-[color:var(--pane)]" />
+                        {:else if item.status === "cancelled"}
+                          <Minus class="relative size-3 text-[color:var(--text-3)]" />
                         {/if}
-                        {#if item.notes.length > 0}
-                          <span
-                            class="inline-flex items-center gap-0.5"
-                            title={td.badge.noteCount(String(item.notes.length))}
-                          >
-                            <MessageSquareText class="size-2.5 shrink-0" aria-hidden="true" />
-                            {item.notes.length}
-                          </span>
-                        {/if}
-                        {#if due}
-                          <span class:text-[color:var(--destructive)]={isOverdue(item, nowMs)}>{due}</span>
+                      </Button>
+                      <div class="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span class={cn("line-clamp-2 text-sm", titleClass(item))}>{item.content}</span>
+                        {#if assignee !== null || due || item.notes.length > 0}
+                          <div class="text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs">
+                            {#if assignee !== null}
+                              <span>@{assignee}</span>
+                            {/if}
+                            {#if item.notes.length > 0}
+                              <span
+                                class="inline-flex items-center gap-0.5"
+                                title={td.badge.noteCount(String(item.notes.length))}
+                              >
+                                <MessageSquareText class="size-2.5 shrink-0" aria-hidden="true" />
+                                {item.notes.length}
+                              </span>
+                            {/if}
+                            {#if due}
+                              <span class:text-[color:var(--destructive)]={isOverdue(item, nowMs)}>{due}</span>
+                            {/if}
+                          </div>
                         {/if}
                       </div>
-                    {/if}
-                  </div>
-                </div>
+                    </div>
+                  </ContextMenu.Trigger>
+                  <TodoItemMenu {item} onError={(m) => (writeError = m)} />
+                </ContextMenu.Root>
               {/each}
             {/if}
           </div>
