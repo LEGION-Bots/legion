@@ -504,18 +504,44 @@ export function canDecide(post: { kind: PostKind; state: PostState }): boolean {
   return post.kind === "propose" && post.state === "open";
 }
 
-/** 成员头像条最多直接露几个人（超出的折进 `+N` 圆片；#1784） */
-export const MEMBER_STRIP_MAX_VISIBLE = 8;
+/**
+ * 成员头像条（煊 2026-12-28）：**按实测宽度折**，不再按固定人数（#1784 的「前 8 个」）。
+ *
+ * 给每个格子的实测宽度、这条可用的总宽、格间距，回「能完整放下的个数」（0..widths.length）。
+ * 纯函数 —— 量宽度在组件里（灌进 `widths` / `total`），判法在这里，单测钉住。
+ */
+export function fitMemberCount(widths: number[], available: number, gap: number): number {
+  let used = 0;
+  let k = 0;
+  for (const w of widths) {
+    const next = k === 0 ? w : used + gap + w;
+    if (next > available) break;
+    used = next;
+    k++;
+  }
+  return k;
+}
 
 /**
- * 成员条切分（#1784）：前 `max` 个直接露、其余折成 `+N`。
- * 纯函数 —— 组件里只管渲染，`8 人以内不出现 +N` 这条边界由这里的单测钉住。
+ * 成员条切分（按实测宽度）：放得下就全露、不出现 `+N`；放不下时**先从总宽里给
+ * `+N` 圆片留出 `moreW` + 一个 `gap`** 再数能露几个 —— 折出 `+N` 不许把最后一个头像挤掉。
+ *
+ * `trailing` = 末尾「＋」按钮的宽 + 它与 track 之间的 gap（这两样不随露几个而变）。
+ * `widths` 还没量到（长度对不上 members）⇒ 先全露，等量完再折。
  */
-export function visibleMembers(
+export function splitMembersByWidth(
   members: string[],
-  max = MEMBER_STRIP_MAX_VISIBLE,
+  widths: number[],
+  opts: { total: number; gap: number; trailing: number; moreW: number },
 ): { shown: string[]; hidden: string[] } {
-  return { shown: members.slice(0, max), hidden: members.slice(max) };
+  if (members.length === 0) return { shown: [], hidden: [] };
+  if (widths.length !== members.length) return { shown: [...members], hidden: [] };
+  const { total, gap, trailing, moreW } = opts;
+  if (fitMemberCount(widths, total - trailing, gap) >= members.length) {
+    return { shown: [...members], hidden: [] };
+  }
+  const k = fitMemberCount(widths, total - trailing - moreW - gap, gap);
+  return { shown: members.slice(0, k), hidden: members.slice(k) };
 }
 
 /**

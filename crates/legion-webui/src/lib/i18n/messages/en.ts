@@ -2576,7 +2576,7 @@ export const en: Messages = {
     memberElsewhere: (name: string) => `Already in ${name}`,
     leadNeedMember: "Add them to the section first to make them lead",
     memberMore: (n: number, names: string) => `${n} more: ${names}`,
-    memberMoreHint: (n: number, names: string) => `${n} more: ${names} (opens Edit section)`,
+    memberMoreHeading: (n: number) => `${n} more`,
     repliesEmpty: "No replies yet",
     replyPlaceholder: "Write a reply…",
     replySend: "Reply",
