@@ -7,15 +7,15 @@ import {
   DEFAULT_CHARTER_TITLE,
   elsewhereMap,
   emptyCharterForm,
-  MEMBER_STRIP_MAX_VISIBLE,
+  fitMemberCount,
   nameListSeparator,
   parseCharter,
   parseDuty,
   proposeTone,
   resolveDuties,
+  splitMembersByWidth,
   stripCharterMarker,
   validUntilState,
-  visibleMembers,
 } from "./model";
 
 describe("章程 markdown 往返", () => {
@@ -321,25 +321,82 @@ describe("canDecide —— 只有待拍板的普通帖能拍（#1783）", () => 
   });
 });
 
-describe("visibleMembers —— 成员条前 8 + 其余（#1784）", () => {
+describe("fitMemberCount —— 按实测宽度数能放几个（煊 2026-12-28）", () => {
+  it("等宽格：个数 × 宽 + 间距 ≤ 可用宽", () => {
+    const w = Array(10).fill(64);
+    expect(fitMemberCount(w, 0, 12)).toBe(0);
+    expect(fitMemberCount(w, 64, 12)).toBe(1);
+    expect(fitMemberCount(w, 64 + 12 + 64, 12)).toBe(2);
+    expect(fitMemberCount(w, 64 + 12 + 64 + 11, 12)).toBe(2);
+  });
+
+  it("不等宽格：按各自的实测宽度累加，放不下下一个就停", () => {
+    expect(fitMemberCount([50, 80, 50], 150, 10)).toBe(2); // 50 + 10 + 80 = 140；再 +10+50=200 超
+    expect(fitMemberCount([50, 80, 50], 199, 10)).toBe(2);
+    expect(fitMemberCount([50, 80, 50], 200, 10)).toBe(3);
+  });
+
+  it("空格 / 空名单 ⇒ 0", () => {
+    expect(fitMemberCount([], 500, 12)).toBe(0);
+    expect(fitMemberCount([64], -10, 12)).toBe(0);
+  });
+});
+
+describe("splitMembersByWidth —— 成员条按宽折（煊 2026-12-28，替掉「固定露 8 个」）", () => {
   const ids = (n: number) => Array.from({ length: n }, (_, i) => `a${i + 1}`);
+  // 格宽 64 / 格间距 12 / 末尾 ＋ 占 trailing 32（gap 8 + 按钮 24）/ +N 圆片 32（同真组件的量法）
+  const opts = (total: number) => ({ total, gap: 12, trailing: 32, moreW: 32 });
 
-  it("8 人以内：全露出，hidden 为空（+N 圆片不出现）", () => {
-    expect(MEMBER_STRIP_MAX_VISIBLE).toBe(8);
-    expect(visibleMembers(ids(0))).toEqual({ shown: [], hidden: [] });
-    expect(visibleMembers(ids(5))).toEqual({ shown: ids(5), hidden: [] });
-    expect(visibleMembers(ids(8))).toEqual({ shown: ids(8), hidden: [] });
+  it("放得下就全露、不出现 +N（13 个需要 976，总宽 1008 ⇒ 全露）", () => {
+    const m = ids(13);
+    expect(splitMembersByWidth(m, Array(13).fill(64), opts(1008))).toEqual({ shown: m, hidden: [] });
   });
 
-  it("超过 8 人：前 8 个露出，其余进 hidden（+N 的 N = hidden.length）", () => {
-    const r = visibleMembers(ids(13));
-    expect(r.shown).toEqual(ids(8));
-    expect(r.hidden).toEqual(["a9", "a10", "a11", "a12", "a13"]);
-    expect(r.hidden.length).toBe(5);
+  it("不按固定 8 个折：800px 能露 9 个，剩下 4 个进 +N", () => {
+    const m = ids(13);
+    const r = splitMembersByWidth(m, Array(13).fill(64), opts(800));
+    // 9 个：9×64 + 8×12 = 672；+ 12(gap) + 32(+N) + 32(trailing) = 748 ≤ 800 ✓
+    // 10 个：10×64 + 9×12 = 748；+ 12 + 32 + 32 = 824 > 800 ✗
+    expect(r.shown).toEqual(ids(9));
+    expect(r.hidden).toEqual(["a10", "a11", "a12", "a13"]);
+    expect(r.hidden.length).toBe(4);
   });
 
-  it("max 可传：不传就是 8", () => {
-    expect(visibleMembers(ids(4), 2)).toEqual({ shown: ["a1", "a2"], hidden: ["a3", "a4"] });
+  it("折出 +N 时先给它留位置：不加圆片本来能放 10 个，加就得退到 9 个", () => {
+    const m = ids(13);
+    const w = Array(13).fill(64);
+    // 不放 +N：10×64 + 9×12 = 748 ≤ 800-32=768 ⇒ 能放 10 个
+    expect(fitMemberCount(w, 800 - 32, 12)).toBe(10);
+    const r = splitMembersByWidth(m, w, opts(800));
+    const used = r.shown.length * 64 + (r.shown.length - 1) * 12;
+    expect(used + 12 + 32 + 32).toBeLessThanOrEqual(800); // 露的 + gap + +N + 末尾 ≤ 总宽
+    expect(r.shown.length).toBe(9);
+  });
+
+  it("窄到连一个都放不下 ⇒ shown 空、全进 hidden（+N 仍在）", () => {
+    const m = ids(3);
+    expect(splitMembersByWidth(m, Array(3).fill(64), opts(40))).toEqual({
+      shown: [],
+      hidden: m,
+    });
+  });
+
+  it("刚好卡边界：可用宽正好等于 2 个格 + 1 个间距 ⇒ 露 2 个", () => {
+    const m = ids(4);
+    const exact = 64 + 12 + 64; // 140
+    // 全露判据用 total - trailing ⇒ total = 140 + 32；4 个放不下 → 折，+N 再占 32+12
+    const r = splitMembersByWidth(m, Array(4).fill(64), opts(exact + 32 + 32 + 12));
+    expect(r.shown).toEqual(["a1", "a2"]);
+    expect(r.hidden).toEqual(["a3", "a4"]);
+  });
+
+  it("空名单 ⇒ 两边都空", () => {
+    expect(splitMembersByWidth([], [], opts(500))).toEqual({ shown: [], hidden: [] });
+  });
+
+  it("还没量到宽度（widths 长度对不上 members）⇒ 先全露，不误折", () => {
+    const m = ids(5);
+    expect(splitMembersByWidth(m, [], opts(100))).toEqual({ shown: m, hidden: [] });
   });
 });
 

@@ -3517,9 +3517,9 @@ export const zh = {
     memberSearchEmpty: "没有匹配的伙伴",
     memberElsewhere: (name: string) => `已在 ${name}`,
     leadNeedMember: "先加入部门才能设为领队",
-    /** 成员条溢出的「+N」圆片（#1784）：`memberMore` 做 aria-label，`memberMoreHint` 做 title（多那句「点开编辑部门」） */
+    /** 成员条溢出的「+N」圆片（#1784；2026-12-28 起点开是菜单列表，不再直开编辑 dialog）：`memberMore` 做 aria-label / title（列全名），`memberMoreHeading` 做菜单抬头 */
     memberMore: (n: number, names: string) => `还有 ${n} 人：${names}`,
-    memberMoreHint: (n: number, names: string) => `还有 ${n} 人：${names}（点开编辑部门）`,
+    memberMoreHeading: (n: number) => `还有 ${n} 人`,
     repliesEmpty: "还没有回复",
     replyPlaceholder: "写回复…",
     replySend: "回复",
