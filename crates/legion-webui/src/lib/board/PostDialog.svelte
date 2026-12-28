@@ -16,13 +16,18 @@
    * - 保存按钮不再「无故置灰」：点了才校验（`submitted`），缺必填给 `Field.Error` + `aria-invalid`。
    * - 写过东西（dirty）就关 → 先问「放弃未保存的修改？」（`ConfirmDialog`）；没改直接关。
    * - 存成功 → `toast.success`。
+   * - 正文里打 `@` 弹候选列表（本部门成员 + `@all`）—— 判据在 `./mention.ts`；
+   *   插入的是**成员 id**（后端只认 id，写昵称不会叫醒谁）。
    */
   import { toast } from "svelte-sonner";
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
+  import AgentAvatar from "$lib/components/AgentAvatar.svelte";
+  import { Users } from "@lucide/svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import * as Field from "$lib/components/ui/field/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
+  import { Command, CommandItem, CommandList } from "$lib/components/ui/command/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Textarea } from "$lib/components/ui/textarea/index.js";
@@ -31,7 +36,8 @@
   import CalendarIcon from "@lucide/svelte/icons/calendar";
   import X from "@lucide/svelte/icons/x";
   import { CalendarDate, DateFormatter, getLocalTimeZone, parseDate } from "@internationalized/date";
-  import type { BoardPost } from "./model";
+  import type { BoardPost, RosterEntry } from "./model";
+  import { applyMention, mentionCandidates, mentionSpanAt, type MentionSpan } from "./mention";
   import { boardStore } from "./store.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
 
@@ -41,11 +47,14 @@
     sectionId,
     initialKind = "propose",
     editing = null,
+    /** 本部门成员（顺序同 `section.members`）—— `@` 候选只列他们 */
+    members = [],
     onClose,
   }: {
     sectionId: string;
     initialKind?: NewKind;
     editing?: BoardPost | null;
+    members?: RosterEntry[];
     onClose: () => void;
   } = $props();
 
@@ -108,6 +117,98 @@
   const canSave = $derived(title.trim() !== "" && body.trim() !== "");
   const titleMissing = $derived(submitted && title.trim() === "");
   const bodyMissing = $derived(submitted && body.trim() === "");
+
+  // ── 正文 `@` 候选（本部门成员 + all）────────────────────────────────────
+  // 判据（`@` 在哪算触发 / 怎么过滤 / 怎么替换）全在 `./mention.ts`（纯函数、有单测）；
+  // 这里只管 DOM 事件：焦点一直在 textarea 里，键盘事件由它自己接（同 `ui/command` README 的 A1）。
+  let bodyEl: HTMLTextAreaElement | null = $state(null);
+  /** 光标处那次 `@…` 的区间；`null` = 当前不在补全里 */
+  let mentionSpan = $state<MentionSpan | null>(null);
+  /** 键盘高亮下标（越界时按 `activeMention` 收窄） */
+  let mentionIndex = $state(0);
+  /** `Esc` 关掉之后同一段 `@…` 不再弹回来（记被关掉那个 `@` 的位置；离开这段就清零） */
+  let dismissedAt = $state<number | null>(null);
+  const mentionList = $derived(
+    mentionSpan ? mentionCandidates(members, mentionSpan.query, f.mentionAll) : [],
+  );
+  const mentionOpen = $derived(mentionList.length > 0);
+  const activeMention = $derived(mentionOpen ? Math.min(mentionIndex, mentionList.length - 1) : 0);
+
+  /** 从 textarea 的当前值 + 光标位置同步候选（输入 / 点击 / 方向键松手都走它） */
+  function syncMention(): void {
+    const el = bodyEl;
+    if (!el) {
+      mentionSpan = null;
+      return;
+    }
+    // 有选区（拖选了一段字）时不弹 —— 那不是 `@` 补全的上下文
+    if (el.selectionStart !== el.selectionEnd) {
+      mentionSpan = null;
+      return;
+    }
+    const span = mentionSpanAt(el.value, el.selectionStart ?? 0);
+    if (!span) {
+      mentionSpan = null;
+      dismissedAt = null;
+      return;
+    }
+    if (dismissedAt === span.start) {
+      mentionSpan = null;
+      return;
+    }
+    // 换了另一段 `@`（或 query 变了）→ 高亮回到第一条；同一段继续打字不重置
+    if (!mentionSpan || mentionSpan.start !== span.start || mentionSpan.query !== span.query) {
+      mentionIndex = 0;
+    }
+    mentionSpan = mentionCandidates(members, span.query, f.mentionAll).length > 0 ? span : null;
+  }
+
+  /** 选中一条：把 `@query` 换成 `@<id>`，光标落到后面 */
+  function pickMention(i: number): void {
+    const el = bodyEl;
+    const span = mentionSpan;
+    const c = mentionList[i];
+    if (!el || !span || !c) return;
+    const out = applyMention(el.value, span, c.id);
+    body = out.text;
+    mentionSpan = null;
+    // ⚠️ 后面紧跟中文 / 标点时不会补空格 ⇒ 光标就停在 `@id` 里，
+    //    keyup 的 syncMention 会把它当一次新的 `@` 补全又弹回来 ——
+    //    把这段标成已关（同 Esc 的判据），要再弹得挪到别的 `@`
+    dismissedAt = span.start;
+    mentionIndex = 0;
+    // 等这次值刷进 DOM 再把光标放回去（不然会被 bind:value 的写回盖掉）
+    void tick().then(() => {
+      if (!bodyEl) return;
+      bodyEl.focus();
+      bodyEl.setSelectionRange(out.caret, out.caret);
+    });
+  }
+
+  function onBodyKeydown(e: KeyboardEvent): void {
+    // 中文输入法组字中的 Enter / 方向键是输入法的，不是「选人」也不是「换行」
+    if (e.isComposing) return;
+    if (!mentionOpen) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const n = mentionList.length;
+      mentionIndex = (activeMention + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      return;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      pickMention(activeMention);
+      return;
+    }
+    if (e.key === "Escape") {
+      // 只收起候选，别让 dialog 跟着关
+      e.preventDefault();
+      e.stopPropagation();
+      dismissedAt = mentionSpan?.start ?? null;
+      mentionSpan = null;
+    }
+  }
 
   function kindLabel(k: NewKind): string {
     return k === "notice" ? f.postKindNotice : f.postKindPropose;
@@ -216,12 +317,43 @@
           <Field.FieldLabel for="bp-body">{f.noticeBodyLabel}</Field.FieldLabel>
           <Textarea
             id="bp-body"
+            bind:ref={bodyEl}
             bind:value={body}
             placeholder={kind === "notice" ? f.noticeBodyPlaceholder : f.proposeBodyPlaceholder}
             rows={5}
             aria-invalid={bodyMissing}
             data-testid="board-post-body"
+            oninput={syncMention}
+            onkeyup={syncMention}
+            onkeydown={onBodyKeydown}
+            onclick={syncMention}
+            onblur={() => (mentionSpan = null)}
           />
+          {#if mentionOpen}
+            <Command data-testid="board-mention-list">
+              <CommandList aria-label={f.mentionListLabel} class="max-h-48">
+                {#each mentionList as c, i (c.kind + ":" + c.id)}
+                  <CommandItem
+                    selected={i === activeMention}
+                    onselect={() => pickMention(i)}
+                    data-testid={`board-mention-${c.id}`}
+                  >
+                    {#if c.kind === "member"}
+                      <AgentAvatar
+                        avatar={c.avatarSpec ?? null}
+                        fallback={c.avatar ?? c.label.slice(0, 1)}
+                        size={24}
+                      />
+                    {:else}
+                      <Users class="text-muted-foreground size-4 shrink-0" />
+                    {/if}
+                    <span class="min-w-0 flex-1 truncate">{c.label}</span>
+                    <span class="text-muted-foreground shrink-0 font-mono text-xs">@{c.id}</span>
+                  </CommandItem>
+                {/each}
+              </CommandList>
+            </Command>
+          {/if}
           {#if bodyMissing}
             <Field.Error>{f.fieldRequired}</Field.Error>
           {/if}

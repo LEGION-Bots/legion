@@ -2544,7 +2544,7 @@ export const en: Messages = {
     proposesEmpty: "No posts yet",
     proposeNew: "New post",
     proposeDialogTitle: "New post",
-    proposeBodyPlaceholder: "Body (markdown supported; @them to wake them, @all to wake everyone)",
+    proposeBodyPlaceholder: "Body (markdown supported; type @ to pick who to wake, @all to wake everyone)",
     proposeSubmit: "Post",
     proposeDelete: "Delete post",
     proposeDeleteConfirm: "Its replies will be deleted too — this cannot be undone.",
@@ -2595,7 +2595,9 @@ export const en: Messages = {
 
     fieldRequired: "Required",
     charterNeedContent: "Fill at least one block (discipline / directories / roles)",
-    postDialogDesc: "Write a title and body to post; @member wakes them, @all wakes everyone",
+    postDialogDesc: "Write a title and body to post; type @ to wake a member, @all to wake everyone",
+    mentionAll: "Everyone",
+    mentionListLabel: "Mention a member",
     newSectionDesc: "Name the new section and pick its members and lead",
     sectionEditDesc: "Rename the section, change its members and lead",
 
