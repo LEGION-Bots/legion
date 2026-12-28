@@ -2350,13 +2350,6 @@ export const zh = {
       /** done 条目的两个审批按钮（#1362） */
       approve: "通过",
       reject: "打回",
-      /**
-       * 空输入框时出现在提示行末尾 —— 替那颗发灰的「打回」解释自己。
-       *
-       * ⚠️ 只给打回、不给通过：通过不需要理由（煊 2026-12-07），它也不发灰。
-       * ⚠️ 不用「必填」这种表单词 —— 这里是「你要是想打回，得告诉人改什么」。
-       */
-      hintRejectNeedsNote: "打回要写一句理由",
       due: "截止",
       dueEmpty: "设置日期",
       /**
@@ -2386,8 +2379,6 @@ export const zh = {
       notesEmptyHint: "在下面写一笔，或者让阿呆告诉你它做了什么",
       notePlaceholder: "写点什么…（支持 markdown）",
       send: "提交",
-      hintSubmit: "⌘⏎ 提交",
-      hintClose: "Esc 关闭",
       /**
        * 详情里的入口：把这条**取消**掉。
        *
