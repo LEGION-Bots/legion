@@ -476,36 +476,55 @@
                 class="group relative border-t border-[color:var(--border-soft)] pt-2 first:border-t-0 first:pt-0"
                 data-testid="board-notice"
               >
-                <div class="text-muted-foreground mb-1 flex flex-wrap items-center gap-2 text-xs">
-                  <span class="text-foreground text-sm font-medium">{n.title}</span>
-                  <!-- ④ #1784：列表 meta 不再露 `vN`（版本号只在详情 / 编辑处看） -->
-                  <span>{authorText(n)} · {fmtShortTime(n.createdAt)}</span>
-                  {#if n.validUntil}
-                    {@const vu = validUntilState(n.validUntil, nowMs)}
-                    {#if vu.kind === "expired"}
-                      <span class="text-destructive">{f.validUntilExpired(vu.mmdd)}</span>
-                    {:else if vu.kind === "today"}
-                      <span>{f.validUntilToday}</span>
-                    {:else if vu.kind === "left"}
-                      <span>{f.validUntilLeft(vu.days)}</span>
+                <!--
+                  整行可点 = 一颗盖满整行的真 <button>（跟帖行 / 待办行同一套配方，#1793）：
+                  点公告 → 开同一个 PostDetailDialog（看回复 + 回帖）。
+                  ⚠️ 不再给外层 article 挂 role="button" + tabindex —— 里面的「编辑 / 删除」是 Button，
+                    套进 role=button 就是 nested-interactive（axe 会报）。
+                  ⚠️ 内容层 pointer-events-none 透过去；「编辑 / 删除」自己 pointer-events-auto 收回
+                    （pointer-events 是继承属性）。
+                -->
+                <Button
+                  variant="ghost"
+                  class="absolute inset-0 h-auto w-auto rounded-lg p-0 hover:bg-transparent"
+                  aria-label={n.title}
+                  data-testid="board-notice-open"
+                  onclick={() => (detail = n)}
+                ></Button>
+                <div class="pointer-events-none relative">
+                  <div class="text-muted-foreground mb-1 flex flex-wrap items-center gap-2 text-xs">
+                    <span class="text-foreground text-sm font-medium">{n.title}</span>
+                    <!-- ④ #1784：列表 meta 不再露 `vN`（版本号只在详情 / 编辑处看） -->
+                    <span>{authorText(n)} · {fmtShortTime(n.createdAt)}</span>
+                    {#if n.validUntil}
+                      {@const vu = validUntilState(n.validUntil, nowMs)}
+                      {#if vu.kind === "expired"}
+                        <span class="text-destructive">{f.validUntilExpired(vu.mmdd)}</span>
+                      {:else if vu.kind === "today"}
+                        <span>{f.validUntilToday}</span>
+                      {:else if vu.kind === "left"}
+                        <span>{f.validUntilLeft(vu.days)}</span>
+                      {/if}
                     {/if}
-                  {/if}
-                  <span class="flex-1"></span>
-                  <span class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                    {@render actionIcon(f.noticeEdit, "board-notice-edit", () =>
-                      (postDialog = { kind: "notice", editing: n }),
-                    )}
-                    {@render actionIcon(
-                      f.noticeDelete,
-                      "board-notice-delete",
-                      () => askRemoveNotice(n),
-                      true,
-                    )}
-                  </span>
+                    <span class="flex-1"></span>
+                    <span class="pointer-events-auto relative z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                      {@render actionIcon(f.noticeEdit, "board-notice-edit", () =>
+                        (postDialog = { kind: "notice", editing: n }),
+                      )}
+                      {@render actionIcon(
+                        f.noticeDelete,
+                        "board-notice-delete",
+                        () => askRemoveNotice(n),
+                        true,
+                      )}
+                    </span>
+                  </div>
+                  <!-- #1818：公告正文不设 max-w-[65ch]（#1784 ③ 加的）—— 实测 1600×900、右栏收起：块宽 1312 / 正文区 1286，
+                       65ch 只用到 506px，右边空出一大半还提前换行（煊 2026-12-27 报）。章程块仍留着 65ch。 -->
+                  <div class="notice-body">
+                    <MarkdownBody source={n.body} />
+                  </div>
                 </div>
-                <!-- #1818：公告正文不设 max-w-[65ch]（#1784 ③ 加的）—— 实测 1600×900、右栏收起：块宽 1312 / 正文区 1286，
-                     65ch 只用到 506px，右边空出一大半还提前换行（煊 2026-12-27 报）。章程块仍留着 65ch。 -->
-                <MarkdownBody source={n.body} />
               </article>
             {/each}
           </div>
@@ -764,5 +783,16 @@
     background: var(--sunken);
     border: 1px solid var(--border-soft);
     border-radius: var(--radius-md);
+  }
+
+  /*
+   * 公告正文里的可点东西（链接 / 代码块复制按钮 / 图片灯箱 / 视频卡…）要把 pointer-events 要回去 ——
+   * 外面那层 `pointer-events-none` 是把点击透给盖满整行的「打开」按钮的（见公告行注释）；
+   * 不还的话公告里的链接就点不动了（#1818 之后公告正文是吃满宽的大段 markdown，链接不罕见）。
+   */
+  .notice-body :global(a),
+  .notice-body :global(button),
+  .notice-body :global(img) {
+    pointer-events: auto;
   }
 </style>

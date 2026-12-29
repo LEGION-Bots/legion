@@ -2,6 +2,10 @@
   /**
    * ⭐ 帖详情 —— 标准 dialog 壳 + 待办抽屉同款输入框。
    *
+   * ⚠️ 公告也走这一份（煊 2026-12-29：「让公告也跟帖子一样可以点击打开看回复，走相同规则」）：
+   *    公告能看 + 能回（core `read_post` / `reply` 对顶层帖一视同仁），但**不能拍板** ——
+   *    拍板入口全看 `canDecide(cur)`（只 propose 且 state=open）。
+   *
    * 版式（煊 2026-12-24）：
    *
    * ```
@@ -66,6 +70,18 @@
    * ⚠️ 要管 kind：公告 / 章程的 `state` 恒为 `open`，不该露拍板入口。
    */
   const isOpen = $derived(canDecide(cur));
+  /**
+   * 头部那行的「状态」段：propose 显示拍板态（待拍板 / 已采纳 …）；
+   * 公告这类**没有拍板这一说**的顶层帖（`state` 恒 `open`）显示它是什么 ——
+   * 别把「待拍板」安在公告头上（公告也能点开看回复后，详情 dialog 是同一份）。
+   */
+  const stateOrKind = $derived(
+    cur.kind === "propose"
+      ? stateLabel(cur.state)
+      : cur.kind === "notice"
+        ? f.postKindNotice
+        : f.charterHeading,
+  );
   /** 已拍板的 propose 只能继续回复 —— 类型选择只在待拍板时出现 */
   const effectiveKind = $derived<ComposerKind>(isOpen ? kind : "reply");
 
@@ -265,7 +281,7 @@
         {/if}
       </div>
       <Dialog.Description>
-        {authorText(cur)} · {fmtShortTime(cur.createdAt)} · {stateLabel(cur.state)}
+        {authorText(cur)} · {fmtShortTime(cur.createdAt)} · {stateOrKind}
       </Dialog.Description>
     </Dialog.Header>
 
