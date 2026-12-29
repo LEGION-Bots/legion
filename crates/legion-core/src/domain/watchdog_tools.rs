@@ -41,12 +41,12 @@ pub fn tools() -> Vec<ToolDescriptor> {
                     "command": { "type": "string", "description": "每拍跑的 shell 命令（与 bash 工具同一 shell；Windows 装了 git-bash 就用它，否则 pwsh → powershell → cmd），stdout+stderr 合并后按行匹配。复杂轮询逻辑建议写成 python 脚本再调 python <脚本>，跨 shell 通用、不受方言影响。与 mcp 二选一（两个都给会报错）" },
                     "mcp": {
                         "type": "object",
-                        "description": "MCP tool 探针（与 command 二选一）：每拍在宿主里调一次 MCP tool，拿结果（或 field 指的那个字段）按行匹配 matchRegex。适合轮询 server 自己的查状态 tool（如 meshy 的 get_task）：先正常调创建类 tool 拿到 task_id，再起 watchdog 盯 get_task。只能调公共 server 或你自己 attach 的",
+                        "description": "MCP tool 探针（与 command 二选一）：每拍在宿主里调一次 MCP tool，把结果（或 field 指的那个字段）按行匹配 matchRegex。适合轮询 server 自己的查状态 tool（如 meshy 的 get_task）：先调创建类 tool 拿到 task_id，再起 watchdog 盯 get_task。权限：公共 server 没 attach 也放行（有 attach 规则时仍要过 include/exclude）；私有 server 只有自己的且 attach 了才放行。失败语义：Timeout / Transport 算这一拍没成、下一拍接着试；其余（没权限 / 没这个 server / 没这个 tool / 要登录）直接失败终局",
                         "properties": {
                             "server": { "type": "string", "description": "MCP server 的 id（legion_mcp list 里那个，如 meshy）" },
                             "tool": { "type": "string", "description": "要调的 tool 名（如 get_task）" },
                             "args": { "type": "object", "description": "原样传给 tool 的参数（如 {\"task_id\":\"...\"}）" },
-                            "field": { "type": "string", "description": "从 tool 结果里取哪个字段当匹配文本（点分路径，如 status / data.status）；省略则用结果里的 text 内容。字段值按行匹配" }
+                            "field": { "type": "string", "description": "从 tool 结果里取哪个字段当匹配文本（点分路径，如 status / data.status）；省略则拼 content[].text。取值三层兜底：structuredContent → content[].text 里的 JSON → 结果平铺；路径写错/不存在给哨兵文本 [探针字段不存在：path]。字段值按行匹配" }
                         },
                         "required": ["server", "tool"]
                     },

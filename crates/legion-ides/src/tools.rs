@@ -573,6 +573,11 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         // ⭐ MCP tool 探针（#1645）：`scope.mcp()` 有才装调用口（跟 `legion_mcp` 同一道门：
         //    无 MCP 能力的环境不装 —— 不能静默当 `None` 然后报一个「没有这个 server」的假错）。
         //    授权判据在 `watchdog_probe::authorize`：只准公共 + 发起 agent 自己 attach 的，其余拒。
+        //
+        // ⚠️ **生产路径不走这里**（#1827）：生产的 `assemble_*` 造的是 `bare` scope，
+        //    `scope.mcp()` 恒 `None` ⇒ 生产那条线在 `host.rs` 跟 `legion_mcp` 同一处
+        //    再装一遍带 `HostMcpProbe` 的 `watchdog_start`（同名替换）。这条只覆盖
+        //    「scope 本身就带 MCP 能力」的装配（测试 / 探针 / 将来统一 scope 之后）。
         let mut watchdog_start = crate::watchdog_tool::WatchdogStartTool::new(Some(agent));
         if let Some(mcp) = scope.mcp() {
             watchdog_start =
