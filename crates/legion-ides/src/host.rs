@@ -1973,6 +1973,25 @@ impl AgentHost for IdesAgentHost {
                 }
 
                 assembled.toolset.add(Arc::new(tool));
+
+                // ⭐⭐ **`watchdog_start` 的 MCP tool 探针**（#1827）—— 跟 `legion_mcp`
+                //    同一道门、同一处接线。
+                //
+                // ⚠️ 这条接线原来只写在 `tools.rs` 的 `if let Some(mcp) = scope.mcp()`
+                //    里；但生产 `assemble_*` 造的 scope 是 `bare`（从不 `with_mcp`）⇒
+                //    生产的 `scope.mcp()` 恒 `None` ⇒ `watchdog_start` 永远没有 probe，
+                //    一调 MCP 探针就报「没有 MCP 能力」（2026-12-28 真机实测）。
+                //
+                // 判据跟 `legion_mcp` 一样：`manager` + `dir` 齐了才换装上 probe 的实例。
+                // `ToolSet::add` 是同名静默替换 ⇒ 这里直接顶掉 `legion_toolset` 装的
+                // 那个（没 probe 的）`watchdog_start`；身份与 `tools.rs` 同源（`spec.id()`）。
+                let start = crate::watchdog_tool::WatchdogStartTool::new(Some(spec.id()))
+                    .with_mcp_probe(Arc::new(crate::watchdog_probe::HostMcpProbe::new(
+                        spec.id().to_string(),
+                        self.mcp_registry.clone(),
+                        Arc::clone(mgr),
+                    )));
+                assembled.toolset.add(Arc::new(start));
             }
             (None, _) | (_, None) => {
                 // ⚠️ 不静默：agent 装不了 MCP 这件事，日志里要能看见
