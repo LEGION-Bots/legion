@@ -348,6 +348,8 @@ export const en: Messages = {
     appEmptyDetail: (tool) =>
       `Ask a partner to call ${tool} in the chat — the content will show up here.`,
     appErrorTitle: (name) => `${name} couldn't open`,
+    /** Retry button on the resident error page (2026-12-29) — see zh.ts. */
+    appRetry: "Retry",
     /** "Help me" button on the empty / error screen (#1659) — see zh.ts. */
     appHelp: "Help me",
     /**
@@ -396,12 +398,10 @@ export const en: Messages = {
     },
     docApp: {
       noDoc: "No document open yet",
-      reading: "Reading…",
       open: "Open document",
       reload: "Reload",
       saveAs: "Save as",
       openAnother: "Open another…",
-      openFailed: (msg) => `Failed to open: ${msg}`,
       /** #1468 空态：最近打开的搜索框 / 列表三态 / workspace 入口 */
       searchRecent: "Search recently opened…",
       recentTitle: "Recently opened",
@@ -414,7 +414,9 @@ export const en: Messages = {
       more: "More actions",
       openWithDefault: "Open with default app",
       revealInFolder: "Show in folder",
-      notLoaded: "Couldn\u2019t load this one \u2014 hit \u201cReload\u201d above to retry",
+      notLoaded: "Couldn\u2019t load this one \u2014 hit \u201cRetry\u201d to try again",
+      retryHint:
+        "Still failing? The file may have been moved or deleted \u2014 open it again with \u201cOpen document\u201d",
       noInput: "The chat input isn't ready — open the chat first",
     },
   },

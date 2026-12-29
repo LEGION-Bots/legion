@@ -107,6 +107,24 @@ export const mockConfig = {
    * CDP 里切：`__MOCK_CONFIG__.notices = "missing"`，然后重新点一下那一节（会重新挂载、重新发 IPC）。
    */
   notices: "ok" as "ok" | "missing",
+  /**
+   * ⭐ 「文档打不开」的假结局（2026-12-29，DocApp 错误页用）。
+   *
+   * · `""`（默认）= 正常
+   * · `"info"` = `docInfo` reject（找不到文件）—— 用户截图里那一句原话
+   * · `"read"` = `readDocFile` reject（读不出字节）
+   *
+   * CDP 里切：`__MOCK_CONFIG__.docFail = "info"`，再在右栏「⋯ → 重读」点一下
+   * （或重新开一份）。
+   */
+  docFail: "" as "" | "info" | "read",
+  /**
+   * ⭐ 工具栏「出口」动作的假结局（2026-12-29）—— 快通道演 `DocApp` 的 actionError 浮条。
+   * `false`（默认）= 正常；`true` = `openWithDefault` / `revealInFolder` / `saveFileAs` 抛错。
+   *
+   * CDP 里切：`__MOCK_CONFIG__.docActionFail = true`，再点工具栏那三个按钮之一。
+   */
+  docActionFail: false,
 };
 
 /**
@@ -1976,6 +1994,7 @@ export const mockHandlers: MockHandlers = {
    */
   openWithDefault: async ({ path }) => {
     await maybeDelay();
+    if (mockConfig.docActionFail) throw new Error("mock: 用系统程序打开失败（docActionFail）");
     console.info("[mock] openWithDefault（快通道无原生程序，未真实打开）:", path);
   },
 
@@ -2051,6 +2070,7 @@ export const mockHandlers: MockHandlers = {
    */
   saveFileAs: async ({ src, fileName }) => {
     await maybeDelay();
+    if (mockConfig.docActionFail) throw new Error("mock: 另存为失败（docActionFail）");
     console.info("[mock] saveFileAs（快通道无系统保存框，未真实写入）:", src, "→", fileName);
     return null;
   },
@@ -2156,6 +2176,9 @@ export const mockHandlers: MockHandlers = {
 
   docInfo: async ({ path }) => {
     await maybeDelay();
+    if (mockConfig.docFail === "info") {
+      throw new Error("文件读写失败：系统找不到指定的文件。 (os error 2)");
+    }
     /**
      * `kind` 必须返回（2026-11-23，#910 发现 3；2026-11-24 补上真实现，#918 第 0 步）。
      *
@@ -2180,6 +2203,9 @@ export const mockHandlers: MockHandlers = {
 
   readDocFile: async ({ path }) => {
     await maybeDelay();
+    if (mockConfig.docFail === "read") {
+      throw new Error("读取文件失败：mock docFail=read");
+    }
     /*
      * ⚠️ 快通道要按**扩展名**分两种字节，不能一律给 PDF。
      *

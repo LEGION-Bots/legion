@@ -42,9 +42,20 @@
      * `undefined` = 不画按钮（loading 态不该有；只读渲染 / 测试也走这条）。
      */
     onHelp?: () => void;
+    /**
+     * ⭐ 错误页的「重试」回调（2026-12-29）—— `undefined` = 不画这个按钮。
+     *
+     * MCP app 没有这条（「帮帮我」才是它的出口），文档 app 走这条：
+     * 重读同一份 = `DocApp` 的 `retryDoc`。形状照投屏 app 的错误页
+     * （标题 → 原话 → 重试 → 脚注）。
+     */
+    onRetry?: () => void;
+    /** 重试下面那行脚注（只在 `onRetry` 给了时才画）—— 重试也不行时的退路。 */
+    retryHint?: string;
   }
 
-  let { phase, name, badge, icon, iconUrl, tool, message, onHelp }: Props = $props();
+  let { phase, name, badge, icon, iconUrl, tool, message, onHelp, onRetry, retryHint }: Props =
+    $props();
 </script>
 
 <div
@@ -75,6 +86,15 @@
     </div>
     <p class="rst-title">{t().dock.appErrorTitle(name)}</p>
     <p class="rst-detail rst-msg">{message}</p>
+  {/if}
+
+  {#if phase === "error" && onRetry}
+    <Button size="sm" data-testid="dock-resident-retry" onclick={onRetry}>
+      {t().dock.appRetry}
+    </Button>
+    {#if retryHint}
+      <p class="rst-foot">{retryHint}</p>
+    {/if}
   {/if}
 
   <!--
@@ -182,5 +202,12 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
+  }
+
+  /* 重试下面那行脚注（同投屏 app 错误页的 .cast-state-foot 一档） */
+  .rst-foot {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-5);
   }
 </style>
