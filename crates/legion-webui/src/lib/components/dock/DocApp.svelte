@@ -27,12 +27,31 @@
    * `DocViewer` 现在是本组件**查表查出来的其中一个组件**，跟 markdown / image
    * 平级。它头部注释里那句「不属于工作台，属于平台域」对它仍然成立 ——
    * 但「谁是 PDF 的 viewer」这件事已经不在本组件里判断了。
+   *
+   * ## ⭐ 状态页（2026-12-29）—— 学浏览器 app（CastApp）
+   *
+   * 以前「正在读」和「打开失败」只是 stage 左上角一行小字（`读取中…` / 一行红字）。
+   * 文件被移走之后整片黑只剩一行红字 —— 那不像是我们的页面。
+   *
+   * 现在形状照 CastApp 的状态页，并且直接复用 MCP app 那个 `ResidentState`：
+   *
+   * | 什么时候 | 画什么 |
+   * |---|---|
+   * | 问 `docInfo` / 读文件 / 按需 import 组件（`busy` / `!kind` / `!ViewerComp`） | 全屏 loading：56px spinner + 「正在加载 <文件名>…」 |
+   * | 打不开（`error`）/ 组件在但数据没到位（`ready()` 假） | 全屏 error：56px 圆徽 + 「<文件名> 没能打开」+ 原话 + 「重试」+ 脚注 |
+   *
+   * ⚠️ 工具栏动作失败（另存为 / 用系统程序打开 / 在文件夹里显示）**不是**错误页 ——
+   * 那是 `actionError`，走一条可关的浮条，不顶掉正在看的正文（投屏 app 的 nav 失败浮条同款）。
+   *
+   * ⚠️ 状态页靠 `ResidentState` 自带的 `position:absolute; inset:0` 盖在 `.stage` 上：
+   * 它不进 flex 流，所以空态 / viewer 的位置一像素都不会被推走。
    */
   import type { Component } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import { documentStore } from "$lib/document/store.svelte";
   import { viewerFor } from "$lib/document/viewer-registry";
+  import { docAppPhase } from "./doc-app-phase";
   import { agoOf } from "$lib/document/pending";
   import {
     getRecentDocsStore,
@@ -57,6 +76,9 @@
     Search,
   } from "@lucide/svelte";
   import { getManagers } from "$lib/managers/managers.svelte";
+  import ResidentState from "./ResidentState.svelte";
+  import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
+  import X from "@lucide/svelte/icons/x";
 
   /**
    * ⭐ **这一格要看哪一份** —— 由**当前 tab** 给（不是全局单例）。
@@ -132,7 +154,7 @@
       })
       .catch((err) => {
         if (cancelled) return;
-        error = t().dock.docApp.openFailed(errText(err));
+        fail(nameOfPath(loadedPath), err);
       });
     return () => {
       cancelled = true;
@@ -141,12 +163,34 @@
 
   /** 已经加载出来的那一份（跟 `docApp.path` 可能短暂不同 —— 正在读文件时）。 */
   let loadedPath = $state<string | null>(null);
-  let error = $state<string | null>(null);
+  /**
+   * ⭐ 打不开（2026-12-29）：**哪一份 + 原话** —— 全屏错误页的标题与详情。
+   *
+   * ⚠️ 存原话（不是拼好的「打开失败：…」）：标题已经是「<name> 没能打开」，
+   * 详情再重复一遍那个前缀就是两句话说同一件事。
+   */
+  let error = $state<{ name: string; message: string } | null>(null);
   let busy = $state(false);
   /** 菜单里那两个出口失败了要说 —— 点了没反应会被当成卡了。 */
   let actionError = $state<string | null>(null);
 
   const fileName = $derived(loadedPath ? baseName(loadedPath) : "");
+
+  /**
+   * ⭐ 这一格现在该画哪一屏（2026-12-29）—— 判据在 `doc-app-phase.ts`（纯函数，有单测）。
+   * 模板只做 `phase === "…"` 的分派，不在那里再算一遍。
+   */
+  const phase = $derived(
+    docAppPhase({
+      hasError: error !== null,
+      loadedPath,
+      kind,
+      hasEntry: entry !== null,
+      viewerReady: ready,
+      hasViewerComp: ViewerComp !== null,
+      busy,
+    }),
+  );
 
   /** `doc` 说要看某一份 ⇒ 读进来。`seq` 而不是 `path` 当依赖（同一份也能重读）。 */
   $effect(() => {
@@ -195,7 +239,7 @@
     } catch (e) {
       // ⚠️ `loadExternal` 失败会抛（它自己也 setStatus，那是给外部窗口的通道）。
       //    这里显示**右栏自己的**错误 —— 用户看的不是工具卡上的状态。
-      error = t().dock.docApp.openFailed(errText(e));
+      fail(baseName(path), e);
     } finally {
       busy = false;
     }
@@ -203,11 +247,12 @@
 
   /** 点「打开…」：系统选择框。**取消是正常的**（空数组），什么都不做。 */
   async function pick(): Promise<void> {
+    let p: string | undefined;
     try {
       // ⚠️ 不给 `filters`：右栏现在六档都能看（pdf / md / 图片 / 文本 / html），
       //    预设一个后缀白名单只会让用户找不到自己的文件。系统默认「所有文件」。
       const paths = await ipc.call("pickFiles", { multiple: false });
-      const p = paths[0];
+      p = paths[0];
       if (!p) return;
       // ⭐ 走 `documentStore.show`（= 跟 agent 调 `legion_show` 同一条路）：
       //    副本路径由 core 给，前端算不出来。
@@ -215,7 +260,8 @@
       //    根本不能标注，而且不开 tab。
       await documentStore.show(p);
     } catch (e) {
-      error = t().dock.docApp.openFailed(errText(e));
+      // 选文件那一步就失败时还不知道名字（`p` 还没拿到）⇒ 用 app 名兜底
+      fail(nameOfPath(p ?? null), e);
     }
   }
 
@@ -365,18 +411,18 @@
     try {
       await documentStore.show(path);
     } catch (e) {
-      error = t().dock.docApp.openFailed(errText(e));
+      fail(baseName(path), e);
     }
   }
 
   /** 最近列表项「打开目录」：在系统文件管理器里定位并选中这一份（不是开它的父文件夹）。 */
   async function revealPath(path: string): Promise<void> {
-    error = null;
+    actionError = null;
     workspaceError = null;
     try {
       await ipc.call("revealInFolder", { path });
     } catch (e) {
-      error = t().dock.docApp.openFailed(errText(e));
+      actionError = t().docViewer.openFailed(errText(e));
     }
   }
 
@@ -413,6 +459,28 @@
 
   function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e);
+  }
+
+  /** 错误页 / 状态页上叫它什么：有路径用文件名，还不知道哪一份就用 app 名。 */
+  function nameOfPath(path: string | null): string {
+    return path ? baseName(path) : t().dock.catalog.docName;
+  }
+
+  /** 记一次「打不开」—— 哪一份 + 原话，交给全屏错误页。 */
+  function fail(name: string, e: unknown): void {
+    error = { name, message: errText(e) };
+  }
+
+  /** 状态页（loading / error）里这一份的名字。 */
+  const stateName = $derived(nameOfPath(loadedPath));
+
+  /**
+   * 错误页的「重试」= 重读这一份（跟「⋯ → 重读」同一条路）。
+   * `canRetry` 假（还没读到哪一份就失败了）时不画那个按钮。
+   */
+  const canRetry = $derived(Boolean(loadedPath && doc));
+  function retryDoc(): void {
+    if (loadedPath && doc) void load(loadedPath, doc.editing);
   }
 </script>
 
@@ -539,12 +607,46 @@
     </div>
   {/if}
 
+  <!--
+    ⭐ 工具栏动作失败（另存为 / 用系统程序打开 / 在文件夹里显示）—— 一条可关的浮条，
+    **不顶掉**正在看的那份（以前它跟「打开失败」挤在同一个位置，失败一次正文就没了）。
+    形状照投屏 app 的 nav 失败浮条（`.cast-nav-error`）：danger 底、一行原话、右侧 ✕。
+  -->
+  {#if actionError}
+    <div class="action-error" role="alert" data-testid="doc-app-action-error">
+      <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      <span class="action-error-msg">{actionError}</span>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        class="shrink-0 text-[color:var(--danger)] opacity-75 hover:opacity-100"
+        title={t().common.close}
+        aria-label={t().common.close}
+        data-testid="doc-app-action-error-close"
+        onclick={() => (actionError = null)}
+      >
+        <X />
+      </Button>
+    </div>
+  {/if}
+
   <div class="stage" data-paper={ViewerComp && ready ? "1" : "0"}>
-    {#if error}
-      <p class="msg err" data-testid="doc-app-error">{error}</p>
-    {:else if actionError}
-      <p class="msg err" data-testid="doc-app-action-error">{actionError}</p>
-    {:else if !loadedPath}
+    {#if phase === "error" && error}
+      <!--
+        ⭐ 打不开 —— 全屏错误页（2026-12-29，形状照 CastApp 的错误页 + 复用 ResidentState）。
+        三层信息：56px 圆徽 → 标题（人话）→ 原话（不吞细节）/ 重试 / 脚注。
+        ⚠️ 靠 `ResidentState` 自带的 absolute inset:0 盖在 .stage 上 —— 不进 flex 流，
+        空态 / viewer 的位置不会被推走。
+        「重试」只在手上有可重读的一份（`canRetry`）时才画。
+      -->
+      <ResidentState
+        phase="error"
+        name={error.name}
+        message={error.message}
+        onRetry={canRetry ? retryDoc : undefined}
+        retryHint={t().dock.docApp.retryHint}
+      />
+    {:else if phase === "empty"}
       <!--
         ⭐ **空态**（2026-11-26 重画）：一个图标、一句话、一个动作，居中。
 
@@ -681,16 +783,14 @@
           </Button>
         </div>
       </div>
-    {:else if !kind}
-      <!-- 还在问 `docInfo` / 数据还没到（首帧）—— 别显示成「空态」，那是错的 -->
-      <p class="msg hint">{t().dock.docApp.reading}</p>
-    {:else if !entry}
+    {:else if phase === "drift"}
       <!--
         表里**没有**这一档。六档全接了 ⇒ 真跑到这里说明契约漂了
         （`VIEWER_IDS` 加了项却没在 `VIEWERS` 里接）。说真话，别装成「文件坏了」。
+        ⚠️ 这不是用户能修的（是我们的表漏了一档）⇒ 不归错误页，就一句实话。
       -->
       <p class="msg" data-testid="doc-app-unsupported">{t().viewer.unsupported}</p>
-    {:else if ViewerComp && ready}
+    {:else if phase === "viewer" && ViewerComp}
       <!--
         ⭐ 各档走**同一张表**（`viewerFor(kind)`）—— 跟外部窗口的 `ViewerApp`
         是同一份注册表、同一批组件。这里只是宿主不同（`docked = true`）。
@@ -699,20 +799,28 @@
         首字母大写才会被当成组件。
       -->
       <ViewerComp {...viewerProps} />
-    {:else if ViewerComp}
+    {:else if phase === "loading"}
       <!--
-        ⭐ **组件查到了、但数据没到位** —— 这跟「正在读」是两件事。
-
-        以前它和「首帧，还没问出 kind」共用最后那个 `读取中…` 分支，后果是
-        **永远停在「读取中…」**：`documentStore.close()`（右栏那个 ✕ 已经不给，
-        但 store 仍可能被别处清）之后 `ready()` 恒假，而不会有任何东西再触发一次 load。
-
-        说真话 + 指出出路（顶栏那个「重读」）。静默的「读取中」比明确失败贵得多。
+        ⭐ 真在加载（判据 = `doc-app-phase.ts` 的 loading 那两条）：
+        `!kind`（还在问 docInfo）/ `busy`（还在读文件）/ `!ViewerComp`（组件 chunk 还在下）。
+        ⚠️ 别显示成「空态」，那是错的：空态说的是「没选文件」。
       -->
-      <p class="msg" data-testid="doc-app-no-data">{t().dock.docApp.notLoaded}</p>
+      <ResidentState phase="loading" name={stateName} />
     {:else}
-      <!-- 组件还在按需加载（#1451）—— 同「读取中」，别显示成「表里没有这一档」 -->
-      <p class="msg hint">{t().dock.docApp.reading}</p>
+      <!--
+        ⭐ **组件查到了、但数据没到位**（`nodata`）—— 组件在、`busy` 已假、`ready()` 还是假。
+
+        这不是「正在读」（那就永远停在「读取中」）：`documentStore.close()`（右栏那个 ✕
+        已经不给，但 store 仍可能被别处清）之后 `ready()` 恒假，而不会有任何东西
+        再触发一次 load。说真话 + 给「重试」。静默的「读取中」比明确失败贵得多。
+      -->
+      <ResidentState
+        phase="error"
+        name={stateName}
+        message={t().dock.docApp.notLoaded}
+        onRetry={canRetry ? retryDoc : undefined}
+        retryHint={t().dock.docApp.retryHint}
+      />
     {/if}
   </div>
 </div>
@@ -926,15 +1034,34 @@
     padding: var(--sp-4);
   }
 
+  /*
+   * ⭐ 工具栏动作失败浮条（2026-12-29）—— 同投屏 app 的 `.cast-nav-error`：
+   * danger 底、一行原话、右侧 ✕。在流内（夹在顶栏和 stage 之间），**不顶掉**正文。
+   */
+  .action-error {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-1);
+    flex: none;
+    padding: var(--sp-1) var(--sp-3);
+    background: var(--danger-bg);
+    border-bottom: 1px solid var(--danger-line);
+    font-size: var(--fs-meta);
+    line-height: 1.5;
+    color: var(--danger);
+  }
+
+  .action-error-msg {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* ⚠️ `.msg.err` 已删：错误页改走 `ResidentState`（2026-12-29），那一行红字没地方画了 */
   .msg {
     margin: 0;
     padding: var(--sp-4);
     font-size: var(--fs-meta);
     color: var(--text-5);
-  }
-
-  .msg.err {
-    color: var(--danger);
-    white-space: pre-wrap;
   }
 </style>

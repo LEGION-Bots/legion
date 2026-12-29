@@ -94,4 +94,49 @@ describe("ResidentState —— 住户的宿主状态页（#1627）", () => {
     const out = html({ phase: "empty", name: "Excalidraw", tool: "create_view" });
     expect(out).not.toContain("dock-resident-help");
   });
+
+  it("⭐ 错误页的「重试」：给 onRetry 才画（文案 appRetry）+ 脚注（2026-12-29）", () => {
+    const out = html({
+      phase: "error",
+      name: "README.md",
+      message: "文件读写失败：系统找不到指定的文件。 (os error 2)",
+      onRetry: () => {},
+      retryHint: "重试还是不行：文件可能已经被移走",
+    });
+    expect(out).toContain('data-testid="dock-resident-retry"');
+    expect(out).toContain(t().dock.appRetry);
+    // 是一个真 <button>（键盘 / 无障碍）—— 不是 div 装样子
+    expect(out).toMatch(/<button[^>]*data-testid="dock-resident-retry"/);
+    // 标题是「<name> 没能打开」+ 原话（不吞细节）
+    expect(out).toContain(t().dock.appErrorTitle("README.md"));
+    expect(out).toContain("文件读写失败：系统找不到指定的文件。 (os error 2)");
+    expect(out).toContain("rst-foot");
+    expect(out).toContain("重试还是不行：文件可能已经被移走");
+  });
+
+  it("⚠️ 不给 onRetry ⇒ 不画重试按钮（MCP app 走「帮帮我」，不凭空多一个钮）", () => {
+    const out = html({ phase: "error", name: "Excalidraw", message: "boom" });
+    expect(out).not.toContain("dock-resident-retry");
+    expect(out).not.toContain(t().dock.appRetry);
+  });
+
+  it("⚠️ 只有错误态画重试（loading / 空态不画），脚注也不画", () => {
+    for (const phase of ["loading", "empty"] as const) {
+      const out = html({
+        phase,
+        name: "x",
+        tool: "t",
+        onRetry: () => {},
+        retryHint: "又不行了",
+      });
+      expect(out, `${phase} 不该画重试`).not.toContain("dock-resident-retry");
+      expect(out, `${phase} 不该画脚注`).not.toContain("又不行了");
+    }
+  });
+
+  it("⚠️ 给了 onRetry 但没给 retryHint ⇒ 只画按钮，不凭空造脚注", () => {
+    const out = html({ phase: "error", name: "x", message: "boom", onRetry: () => {} });
+    expect(out).toContain('data-testid="dock-resident-retry"');
+    expect(out).not.toContain("rst-foot");
+  });
 });
